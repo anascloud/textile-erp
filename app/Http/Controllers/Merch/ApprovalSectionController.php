@@ -1,0 +1,239 @@
+<?php
+
+namespace App\Http\Controllers\Merch;
+
+use App\Http\Controllers\Controller;
+use App\Models\Merch\MrCommonApproval;
+use App\Notifications\Merch\NotifyWithEmail;
+use App\User;
+use DB;
+use Illuminate\Http\Request;
+use App\Models\Hr\LeaveApproval;
+
+class ApprovalSectionController extends Controller
+{
+    public function index($user_agent = null, $approval_name = null)
+    {  
+        $query = MrCommonApproval::select('id', 'notified_id', 'approval_name', 'description', 'permission')
+            ->where('status', 0)
+            ->get();
+        $getData = collect($query)->map(function($q){
+            $notiEx = explode(',', $q->notified_id);
+            if((auth()->user()->canany([$q->permission]) && in_array(auth()->user()->id, $notiEx)) || auth()->user()->hasRole('Super Admin')){
+                return $q;
+            }
+        })->filter();
+
+        $getData = collect($getData)->groupBy('approval_name', true)
+            ->map(function($q, $k){
+                $url = url("merch/approval-section/$k");
+                if($k == 'style_costing'){
+                    $url = url('merch/style/style-approval-list');
+                }elseif($k == 'order_costing'){
+                    $url = url('merch/order/costing-approval-list');
+                }elseif($k == 'sales_contract_amend'){
+                    $url = url('merch/sales_contract/sales_contract_list');
+                }elseif($k == 'pi_tt_payment'){
+                    $url = url('merch/proforma-invoice/tt-payment-approval-list');
+                }
+                $p = (object)[];
+                $p->url = $url;
+                $p->count = $q->count();
+                return $p;
+            });
+
+        if($user_agent == 'app' && $approval_name == null){
+            $queryData = LeaveApproval::where('hr_leave_approval.status', 0)
+            ->where('hr_leave_approval.user_from', auth()->user()->employee->as_id)
+            ->leftJoin(DB::raw("(SELECT * FROM hr_as_basic_info) AS emp"), function ($join) {
+                $join->on('emp.as_id', 'hr_leave_approval.as_id');
+            })
+            ->where('emp.as_status', 1);
+
+            if($queryData->count() > 0) {
+                $getData['employee_leave'] = [
+                    'url' => '',
+                    'count' => $queryData->count(),
+                ];
+            }
+            
+            return response()->json($getData);      
+
+        } else if($user_agent == 'app' && $approval_name != null){
+            if($approval_name == 'order_costing'){
+                $queryApi = DB::table('mr_common_approval as a')
+                ->select('a.id', 'a.notified_id', 'a.approval_name', 'a.subject_id', 'a.permission', 'o.order_code', 'order_qty', 'b.b_shortname', 's.stl_no')
+                ->join('mr_order_entry as o', 'o.order_id', 'a.subject_id')
+                ->join('mr_buyer as b', 'b.b_id', 'o.mr_buyer_b_id')
+                ->join('mr_style as s', 's.stl_id', 'o.mr_style_stl_id')
+                ->where('a.status', 0)
+                ->where('a.approval_name', $approval_name)
+                ->get();
+            }elseif ($approval_name == 'pi_tt_payment'){
+                $queryApi = DB::table('mr_common_approval as mca')
+                ->select('mca.id', 'mca.notified_id', 'mca.approval_name', 'mca.permission','pi.pi_no', 'pi.tt_foc_type', 'pi.total_pi_qty', 'pi.total_pi_value', 'b.b_shortname')
+                ->leftJoin('cm_pi_master as pi','mca.subject_id','=','pi.id')
+                ->leftJoin("approval_process_details AS pd", "mca.process_id", "=", "pd.id")
+                ->leftJoin('mr_buyer as b', 'b.b_id', 'pi.mr_buyer_b_id')
+                ->where([['mca.status',0],['mca.approval_name','pi_tt_payment']])
+                ->orderBy('mca.id','desc')
+                ->get();
+            }elseif($approval_name == 'employee_leave'){
+                $queryData = DB::table('hr_leave_approval')
+                ->select([
+                    'hr_leave_approval.id',
+                    'hr_leave_approval.start_date',
+                    'hr_leave_approval.end_date',
+                    'hr_leave_approval.type',
+                    'emp.as_name',
+                    'd.hr_designation_name as designation',
+                    'dept.hr_department_name as department',
+                ])
+                ->join(DB::raw('(SELECT * FROM hr_as_basic_info) AS emp'), function ($join) {
+                    $join->on('emp.as_id', '=', 'hr_leave_approval.as_id');
+                })
+                ->leftJoin("hr_designation AS d", "d.hr_designation_id", "emp.as_designation_id")
+                ->leftJoin("hr_department AS dept", "dept.hr_department_id", "emp.as_department_id")
+                ->where('hr_leave_approval.status', 0)
+                ->where('hr_leave_approval.user_from', auth()->user()->employee->as_id)
+                ->where('emp.as_status', 1)
+                ->get();
+                foreach ($queryData as $result) {
+                    $result->approval_name = "employee_leave";
+                }
+                return response()->json($queryData);
+            }else{
+                return response()->json('Not Found');
+            }
+            
+            $getDataApi = collect($queryApi)->map(function($q){
+                $notiEx = explode(',', $q->notified_id);
+                if((auth()->user()->canany([$q->permission]) && in_array(auth()->user()->id, $notiEx)) || auth()->user()->hasRole('Super Admin')){
+                    return $q;
+                }
+            })->filter();
+            $d = collect($getDataApi)->groupBy('approval_name', true);
+            
+            if (isset($d[$approval_name])) {
+                return response()->json($d[$approval_name]);
+            } else {
+                return response()->json(['msg' => 'Not Found!']);
+            }
+            
+        }
+        
+        return view('merch/approval_section.index', compact('getData'));
+    }
+
+    public function typeWise($type)
+    {
+        $query = MrCommonApproval::with('subject')
+            ->where('approval_name', $type)
+            ->where('status', 0)
+            ->get();
+        $getData = collect($query)->map(function($q){
+            $notiEx = explode(',', $q->notified_id);
+            if((auth()->user()->canany([$q->permission]) && in_array(auth()->user()->id, $notiEx)) || auth()->user()->hasRole('Super Admin')){
+                return $q;
+            }
+        })->filter();
+        $getSupplier = supplier_by_id();
+        $getBuyer = buyer_by_id();
+        $users = User::pluck('name', 'id');
+        return view('merch/approval_section.type_wise', compact('getData', 'type', 'getSupplier', 'users', 'getBuyer'));
+    }
+
+    public function process(Request $request, $type)
+    {
+        DB::beginTransaction();
+        try {
+            $query = MrCommonApproval::findOrFail($request->id);
+            // dd($query);
+            if($query != '' && $query->status == 0){
+                $modal = $query->subject_type;
+                $modalId = $query->subject_id;
+                $singleData = $modal::findOrFail($modalId);
+                $flag = 0;
+                if($request->type == 'approval'){
+                    $status = 1;
+                    $getProcess = $modal::getBlockPiProcess();
+                    if($getProcess != null && count($getProcess->active_process) > 0){
+                        $activeProcess = collect($getProcess->active_process)->where('stage', '>', $query->position)->sortBy('stage');
+                        if(count($activeProcess) > 0){
+                            $flag = 1;
+                            $firstStage = $activeProcess[0];
+                            $approval = [
+                                'process_id' => $firstStage->id,
+                                'approval_name' => $type,
+                                'description' => $query->description,
+                                'subject_type' => $query->subject_type,
+                                'subject_id' => $singleData->id,
+                                'causer_type' => 'App\User',
+                                'position' => $query->position+1,
+                                'stage_status' => $firstStage->serial,
+                                'permission' => $firstStage->permission,
+                                'created_by' => auth()->user()->id,
+                                'created_at' => date('Y-m-d H:i:s')
+                            ];
+                            
+                            $buyer = $getBuyer[$singleData->mr_buyer_b_id]->b_name??'';
+                            $mail_notification_data = $approval;
+                            $mail_notification_data['notifiable_type'] = $type;
+                            $mail_notification_data['subject'] = $buyer.$query->description.' Notification - '.$singleData->pi_no;
+                            $mail_notification_data['body'] = 'This is to inform you that PI No.: <b>"'.$singleData->pi_no.'"</b> of the buyer <b>'.$buyer.'</b> is pending for approval process. Please kindly click the below button to complete the approval process.';
+
+                            $notified_users = [];
+
+                            // dd($mail_notification_data);
+
+                            $users = User::permission($firstStage->permission)->get();
+                            $getUser = [];
+                            foreach ($users as $user) {
+                                $byrPer = explode(',', $user->buyer_permissions);
+                                if(array_intersect(auth()->user()->buyer_permissions(), $byrPer)){
+                                    $getUser[] = $user;
+                                }
+                            }
+                            if(count($getUser) == 0){
+                                $users = User::whereIn('email', ['ferdows.alam@mbm.group'])->get();
+                            }
+                            if(!$users->isEmpty())
+                            {
+                                foreach ($users as $user) {
+                                    array_push($notified_users,$user->id);
+                                    $mail_notification_data['btn_link'] = url('merch/approval-section/block_pi');
+                                    $user->notify((new NotifyWithEmail($mail_notification_data))->delay(now()->addSeconds(2)));
+                                }
+                            }
+                            $approval['notified_id'] = implode(",",$notified_users);
+                            MrCommonApproval::insertOrIgnore($approval);
+
+                            Cache::forget('typewise_approval_count');
+                        }
+                        
+                    }
+                }else{
+                    $status = 2;
+                }
+                
+                $query->update(['causer_id'=>auth()->user()->id,'updated_by'=>auth()->user()->id,'comment'=>$request->comment, 'status'=>$status]);
+                if($flag == 0){
+                    $singleData->update(['approval'=>$status]);
+                }
+                $msg = 'Successfully process';
+            }else{
+                // no data found
+                $msg = 'No Data Found!';
+            }
+            DB::commit();
+            $data['type'] = 'success';
+            $data['message'] = $msg;
+            return $data;
+        } catch (\Exception $e) {
+            DB::rollback();
+            $data['type'] = 'error';
+            $data['message'] = $e->getMessage();
+            return $data;
+        }
+    }
+}

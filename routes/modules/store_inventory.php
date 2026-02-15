@@ -1,0 +1,288 @@
+<?php
+
+use Illuminate\Support\Facades\Route;
+
+Route::get('store_inventory/pi/view/{pi_id}', 'Merch\ProformaInvoice\ProformaInvoiceController@pIReport');
+Route::get('store_inventory/checking-info', 'Merch\ProformaInvoice\ProformaInvoiceController@showList');
+Route::group(['prefix' => 'store_inventory', 'namespace' => 'StoreInventory'], function () {
+    Route::get('/', 'DashboardController@index');
+    //Reports
+    Route::group(['prefix' => 'reports', 'namespace' => 'Reports'], function () {
+        Route::get('builder', 'ReportBuilderController@index');
+        Route::get('builder/data', 'ReportBuilderController@report_data');
+        Route::post('four-point-inspection/pass-this-challan', 'ReportBuilderController@passThisChallan');
+        Route::post('store_receive_pi_goods', 'ReportBuilderController@store_receive_pi_goods');
+
+    });
+
+    // search
+    Route::get('get-roll/{id}', 'Inspection\FabricInspectionController@getRoll');
+
+    Route::group(['prefix' => 'pi_forwarding_list'], function () {
+        Route::resource('/', PiForwardingController::class);
+        Route::post('/return_to_merch', 'PiForwardingController@returnToMerch');
+        Route::post('/sent_to_commercial', 'PiForwardingController@sentToCommercial');
+
+    });
+
+    Route::group(['prefix' => 'direct_gate_in'], function () {
+        Route::resource('/', DirectGateInController::class);
+        Route::get('/list', 'DirectGateInController@list');
+        Route::get('/show/{id}', 'DirectGateInController@show');
+        Route::get('/get_supplier_wise_pi', 'DirectGateInController@getSupplierWisePiData');
+        Route::get('/get_item_wise_pi_data/{pi_id}', 'DirectGateInController@getItemWisePiData');
+    });
+
+    Route::group(['prefix' => 'gate_in'], function () {
+        Route::resource('/', GateInController::class);
+        Route::get('/list-data', 'GateInController@listData');
+        Route::get('/gate-in-export-csv', 'GateInController@exportCsv');
+        Route::get('/gate-in-export-excel', 'GateInController@exportExcel');
+        Route::get('/gate-in-export-pdf', 'GateInController@exportPdf');
+        Route::get('/gate-in-export-print', 'GateInController@exportPrint');
+
+        Route::get('/slip_data/{master_id}', 'GateInController@slip_data');
+        Route::put('/{id}', 'GateInController@update');
+        Route::get('/list', 'GateInController@list');
+    });
+    Route::group(['prefix' => 'challan_received'], function () {
+        Route::resource('/', ChallanReceivedController::class);
+        Route::get('/list', 'ChallanReceivedController@list');
+
+        Route::get('/export-CSV', 'ChallanReceivedController@exportCSV');
+        Route::get('/export-Excel', 'ChallanReceivedController@exportExcel');
+        Route::get('/export-PDF', 'ChallanReceivedController@exportPDF');
+        Route::get('/export-Print', 'ChallanReceivedController@exportPrint');
+    });
+
+    Route::group(['prefix' => 'initial_inventory'], function () {
+        Route::resource('/', InitialInventoryController::class);
+        Route::get('/export-csv', 'InitialInventoryController@exportCsv');
+        Route::get('/export-excel', 'InitialInventoryController@exportExcel');
+        Route::get('/pdf', 'InitialInventoryController@pdf');
+        Route::get('/print', 'InitialInventoryController@printInitialInventory');
+        Route::get('/list', 'InitialInventoryController@list');
+        Route::get('/get_pi_info/{id}/{gate_id}', 'InitialInventoryController@get_pi_info');
+        Route::get('/get_roll_info/{gate_id}', 'InitialInventoryController@get_roll_info');
+        Route::get('/get_acc_info/{gate_id}', 'InitialInventoryController@get_acc_info');
+        Route::post('/package_store', 'InitialInventoryController@package_store');
+        Route::post('/manual_package_store', 'InitialInventoryController@manual_package_store');
+        Route::post('/manual_package_update', 'InitialInventoryController@manual_package_update');
+        Route::post('/roll_store', 'InitialInventoryController@roll_store');
+        Route::post('/package_roll_draft', 'InitialInventoryController@package_roll_draft');
+        Route::post('/package_roll_store', 'InitialInventoryController@package_roll_store');
+        Route::post('/head_cut_roll_data_update', 'InitialInventoryController@head_cut_roll_data_update');
+        Route::post('/update_barcode_status', 'InitialInventoryController@update_barcode_status');
+        Route::get('/package_roll_list/{gi_id}', 'InitialInventoryController@package_roll_list');
+        Route::get('/manual_package_data/{gi_id}', 'InitialInventoryController@manual_package_data');
+        Route::post('/acc_store', 'InitialInventoryController@acc_store');
+        Route::delete('/roll_delete/{id}', 'InitialInventoryController@roll_delete');
+        Route::get('/store_grn_data/{gi_id}', 'InitialInventoryController@store_grn_data');
+        Route::get('/color-list', 'InitialInventoryController@color_list');
+        Route::get('/head-cut/export/excel/{gi_id}/{clr_id}', 'InitialInventoryController@export_head_cut');
+    });
+
+    /* inspection */
+    Route::group(['prefix' => 'inspection','namespace' => 'Inspection'], function(){
+        /* fabric inspection */
+        Route::resource('/fabric-inspection', 'FabricInspectionController');
+        Route::get('/fabric-inspection-entry', 'FabricInspectionController@inspectionEntry');
+        Route::get('/fabric-inspection-excel', 'FabricInspectionController@inspectionExcel');
+        Route::post('/fabric-inspection-bulk-store', 'FabricInspectionController@inspectionBulkStore');
+        Route::post('/fabric-inspection-additional-info-update', 'FabricInspectionController@additional_info_update');
+        Route::get('/fabric-inspection-additional-info-get', 'FabricInspectionController@additional_info_get');
+        Route::patch('fabric-inspection-style-update/{id}', 'FabricInspectionController@styleUpdate');
+
+        Route::get('/fabric-inspection-create/{id}', 'FabricInspectionController@insCreate');
+        Route::get('/fabric-inspection-list', 'FabricInspectionController@list');
+        Route::get('/fabric-inspection-roll', 'FabricInspectionController@rollList');
+        Route::get('/export-csv-fabric-inspection-roll', 'FabricInspectionController@exportCsvrollList');
+        Route::get('/export-excel-fabric-inspection-roll', 'FabricInspectionController@exportExcelrollList');
+        Route::get('/export-pdf-fabric-inspection-roll', 'FabricInspectionController@exportPDFrollList');
+        Route::get('/export-print-fabric-inspection-roll', 'FabricInspectionController@exportPrintrollList');
+
+        /* Start :: Four Point Inspection */
+        Route::get('four-point-inspection', 'FourPointInspectionController@index');
+        Route::get('four-point-inspection-table-data', 'FourPointInspectionController@list');
+        Route::get('four-point-inspection/fabric-roll/{barcode}', 'FourPointInspectionController@fabric_roll_data');
+        Route::post('four-point-inspection/store', 'FourPointInspectionController@store');
+        /* End :: Four Point Inspection */
+
+        /* Start :: AQL 1.5 Normal Inspection */
+        Route::get('aql-one-point-five-inspection', 'OnePointFiveInspectionController@index');
+        Route::get('aql-one-point-five-inspection-table-data', 'OnePointFiveInspectionController@list');
+        Route::get('aql-one-point-five-inspection/{barcode}', 'OnePointFiveInspectionController@inspection_data');
+        Route::post('aql-one-point-five-inspection/store', 'OnePointFiveInspectionController@store');
+        Route::post('aql-one-point-five-inspection-barcode-status', 'OnePointFiveInspectionController@barcode_update');
+        /* End :: AQL 1.5 Normal Inspection */
+
+        /* Start :: AQL 10% Inspection */
+        Route::get('non-countable-inspection', 'NonCountableInspectionController@index');
+        Route::get('non-countable-inspection-table-data', 'NonCountableInspectionController@list');
+        Route::get('non-countable-inspection/{barcode}', 'NonCountableInspectionController@inspection_data');
+        Route::post('non-countable-inspection/store', 'NonCountableInspectionController@store');
+        /* End :: AQL 10% Inspection */
+
+        /* Start :: Fabric Defect Instruction Point */
+        Route::get('fabric-defect-instruction-point', 'FabricDefectInstructionPointController@index');
+        Route::get('fabric-defect-instruction-point-table-data', 'FabricDefectInstructionPointController@list');
+        Route::get('fabric-defect-instruction-point/{barcode}', 'FabricDefectInstructionPointController@inspection_data');
+        Route::post('fabric-defect-instruction-point/store', 'FabricDefectInstructionPointController@store');
+        /* End :: Fabric Defect Instruction Point */
+
+         /* Start :: Fabric Inspection Subsidiary */
+         Route::get('fabric-inspection-subsidiary', 'FarbricInspectionSubsidiaryController@index');
+         Route::get('fabric-inspection-subsidiary-table-data', 'FarbricInspectionSubsidiaryController@list');
+         Route::get('fabric-inspection-subsidiary/{barcode}', 'FarbricInspectionSubsidiaryController@inspection_data');
+         Route::post('fabric-inspection-subsidiary/store', 'FarbricInspectionSubsidiaryController@store');
+         /* End :: Fabric Inspection Subsidiary */
+
+        /* Start :: Fabric Weight Record */
+        Route::get('fabric-weight-record', 'FarbricWeightRecordController@index');
+        Route::get('fabric-weight-record-table-data', 'FarbricWeightRecordController@list');
+        Route::get('fabric-weight-record/{barcode}', 'FarbricWeightRecordController@inspection_data');
+        Route::post('fabric-weight-record/store', 'FarbricWeightRecordController@store');
+        /* End :: Fabric Weight Record */
+    });
+
+
+    Route::group(['prefix' => 'final_inventory'], function () {
+        Route::resource('/fabric', FinalInventoryController::class);
+        Route::get('/fabric_final_inventory-roll', 'FinalInventoryController@rollList');
+        Route::get('/export-csv', 'FinalInventoryController@exportCSV');
+        Route::get('/export-excel', 'FinalInventoryController@exportExcel');
+        Route::get('/export-pdf', 'FinalInventoryController@exportPDF');
+        Route::get('/export-print', 'FinalInventoryController@exportPrint');
+
+        Route::get('/fabric_get_ware_house_list', 'FinalInventoryController@getWareHouse');
+        Route::get('/fabric_get_bin_list_id_wise/{warehouse_id}', 'FinalInventoryController@getBinListIdWise');
+        Route::get('/fabric_get_bin_list', 'FinalInventoryController@getBinList');
+        Route::get('/fabric_get_warehouse_id_bin_wise/{bin_id}', 'FinalInventoryController@getWareHouseBinWise');
+
+        Route::resource('/accessories', AccessoriesController::class);
+        Route::get('/accessories_final_inventory-roll', 'AccessoriesController@rollList');
+    });
+
+
+    Route::group(['prefix' => 'requisition'], function () {
+        Route::resource('/requisition-operation', RequisitionController::class);
+        Route::get('/filter_data', 'RequisitionController@filterData');
+        Route::get('/stock-item-list', 'RequisitionController@orderStockItemList');
+        Route::get('requisition-list', 'RequisitionController@list');
+
+        // sub store requisition
+        Route::post('/sub-store/get-available-lines', 'SubStoreRequisitionController@getAvailableLines');
+        Route::post('/sub-store/get-requisitionables', 'SubStoreRequisitionController@getRequisitionables');
+        Route::apiResource('/sub-store', SubStoreRequisitionController::class, ['except' => ['show', 'update', 'destroy']]);
+
+        // sub store requisition history
+        Route::get('/sub-store-requisition-history', 'SubStoreRequisitionController@history');
+        Route::post('/sub-store-requisition-history', 'SubStoreRequisitionController@xhrHistory');
+    });
+
+    Route::get('requisition-approval-list', 'RequisitionController@approvalList');
+    Route::get('requisition-approval/{id}', 'RequisitionController@approval');
+    Route::get('requisition-approved-list', 'RequisitionController@approvedList');
+
+    Route::group(['prefix' => 'warehouse_inventory'], function () {
+        Route::resource('/', WarehouseInventoryController::class);
+        Route::get('/list', 'WarehouseInventoryController@list');
+        Route::get('/report/{type}', 'WarehouseInventoryController@downloadFile');
+
+    });
+
+    // Stock
+    Route::get('stock', 'StockController@index');
+    Route::get('stock_qty_list', 'StockController@stockQty');
+
+    //setup
+    Route::group(['prefix' => 'setup'], function () {
+        Route::resource('/defect_point', 'Setup\DefectPointController');
+        Route::get('/defect_point_list', 'Setup\DefectPointController@list');
+
+        Route::resource('/warehouse', 'Setup\WarehouseController');
+        Route::get('/warehouse_list', 'Setup\WarehouseController@list');
+
+        Route::resource('/bin', 'Setup\BinController');
+        Route::get('/bin_list', 'Setup\BinController@list');
+
+        Route::resource('/accessories_check_point', 'Setup\AccessoriesCheckPointController');
+        Route::get('/accessories_check_point_list', 'Setup\AccessoriesCheckPointController@list');
+    });
+
+});
+
+Route::group(['prefix' => 'store_inventory/reports'], function () {
+    Route::get('builder', 'StoreInventory\Reports\ReportBuilderController@index');
+    Route::group(['prefix' => 'builder'], function () {
+        Route::get('data', 'StoreInventory\Reports\ReportBuilderController@report_data');
+    });
+    Route::get('invoices', 'StoreInventory\Reports\ReportBuilderController@invoice_list');
+    Route::get('po-search', 'StoreInventory\Reports\ReportBuilderController@po_search');
+    Route::get('order-search', 'StoreInventory\Reports\ReportBuilderController@order_search');
+    Route::get('invoice-comment/{gate_in_id}', 'StoreInventory\Reports\ReportBuilderController@inspection_comment');
+});
+
+// issue pending
+Route::group(['prefix' => 'store_inventory','namespace' => 'StoreInventory'], function () {
+    Route::get('store-issue-pending', 'StoreIssueController@issuePending');
+    Route::get('store-issue-pending/{id}', 'StoreIssueController@pendingView');
+    Route::get('store-issue-get-roll', 'StoreIssueController@getRoll');
+    Route::get('store-issue-pending-list', 'StoreIssueController@issuePendingList');
+    Route::resource('store-issue', 'StoreIssueController');
+
+    Route::get('store-issue', 'StoreIssueController@issue');
+    Route::get('store-issue-list', 'StoreIssueController@issueList');
+
+    Route::get('issue-list','StoreIssueController@dataTable');
+});
+
+// direct issue
+Route::group(['prefix' => 'store_inventory', 'namespace' => 'StoreInventory'], function(){
+    Route::resource('direct-issue', 'DirectIssueController');
+    Route::get('direct-issue-employees', 'DirectIssueController@employees');
+    Route::get('direct-issue-filter', 'DirectIssueController@filter');
+    Route::get('direct-issue-list/{type}', 'DirectIssueController@typeList');
+    Route::get('get-direct-issue-list/{type}', 'DirectIssueController@getList');
+
+    Route::post('get-order-with-buyer', 'StoreIssueController@getOrderWithBuyer');
+    Route::post('get-po-with-buyer-n-order', 'StoreIssueController@getPoWithBuyerNOrder');
+});
+
+Route::group(['prefix' => 'direct-inventory', 'namespace' => 'DirectInventory'], function() {
+    Route::post('get-items-by-category', 'DirectMachinaryInventoryController@getItemsByCategory');
+
+    // Material Inventory
+    Route::get('material-receives/get-all-with-pagination', 'DirectMaterialInventoryController@getAllWithPagination');
+    Route::post('material-receives/get-all-with-pagination', 'DirectMaterialInventoryController@getAllWithPagination');
+    Route::apiResource('material-receives', 'DirectMaterialInventoryController');
+    Route::get('material-stocks', 'DirectMaterialInventoryController@materialStocks');
+    Route::post('material-stocks', 'DirectMaterialInventoryController@materialStockReports');
+
+    // Machinary Inventory
+    Route::get('machinary-receives/get-all-with-pagination', 'DirectMachinaryInventoryController@getAllWithPagination');
+    Route::post('machinary-receives/get-all-with-pagination', 'DirectMachinaryInventoryController@getAllWithPagination');
+    Route::apiResource('machinary-receives', 'DirectMachinaryInventoryController');
+    Route::get('machinary-stocks', 'DirectMachinaryInventoryController@stocks');
+    Route::post('machinary-stocks', 'DirectMachinaryInventoryController@stockReports');
+
+    // Stationary Inventory
+    Route::get('stationary-receives/get-all-with-pagination', 'DirectStationaryInventoryController@getAllWithPagination');
+    Route::post('stationary-receives/get-all-with-pagination', 'DirectStationaryInventoryController@getAllWithPagination');
+    Route::apiResource('stationary-receives', 'DirectStationaryInventoryController');
+    Route::get('stationary-stocks', 'DirectStationaryInventoryController@stocks');
+    Route::post('stationary-stocks', 'DirectStationaryInventoryController@stockReports');
+
+    //Stock Report
+    Route::get('stock_report', 'DirectStationaryInventoryController@monthWishStock');
+    Route::post('direct_stock_excel_report', 'DirectStationaryInventoryController@monthWishExcelReports');
+});
+
+Route::group(['prefix' => 'machinary-inventory', 'namespace' => 'DirectInventory'], function() {
+    Route::post('get-items-by-category', 'DirectMachinaryInventoryController@getMachinaryItemsByCategory');
+});
+
+Route::group(['prefix' => 'stationary-inventory', 'namespace' => 'DirectInventory'], function() {
+    Route::post('get-items-by-category', 'DirectMachinaryInventoryController@getStationaryItemsByCategory');
+    Route::post('get-items-by-search', 'DirectMachinaryInventoryController@getStationaryItemsBySearch');
+});

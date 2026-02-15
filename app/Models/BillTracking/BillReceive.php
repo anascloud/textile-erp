@@ -1,0 +1,74 @@
+<?php
+
+namespace App\Models\BillTracking;
+use App\Models\Hr\Department;
+use App\Models\BillTracking\AccountHead;
+
+use App\Models\BillTracking\Setup\BillType;
+use App\Models\Merch\Supplier;
+use Illuminate\Database\Eloquent\Model;
+use App\Models\BillTracking\Setup\TransportName;
+use App\Models\Hr\Unit;
+
+class BillReceive extends Model
+{
+	protected $table = 'mbm_bt.bill_receive';
+	protected $primaryKey = 'id';
+    protected $guarded = [];
+
+    protected $dates = [
+        'created_at', 'updated_at'
+    ];
+
+    public function truck_no()
+    {
+        return $this->hasMany(BillTrackingTruck::class,'bill_recieve_id','id');
+    }
+    public function bill_receive_file()
+    {
+        return $this->hasMany(BillReceiveFile::class,'bill_receive_id','id');
+    }
+
+    public function bill_receive_history()
+    {
+        return $this->hasMany(BillReceiveHistory::class,'bill_recieve_id','id');
+    }
+
+    public function supplier()
+    {
+        return $this->belongsTo(Supplier::class,'supplier_id','sup_id');
+    }
+    public function bill()
+    {
+        return $this->belongsTo(BillType::class,'bill_receive_type','id');
+    }
+    public function transport_name()
+    {
+        return $this->belongsTo(TransportName::class,'supplier_id','id');
+    }
+
+    public function costcenter()
+    {
+        return $this->belongsTo(Department::class, 'cost_center', 'hr_department_id');
+    }
+
+    public function acc_head()
+    {
+        return $this->belongsTo(AccountHead::class, 'expense_head', 'head_code');
+    }
+
+    public function invoice()
+    {
+        return $this->hasMany(BtInvoice::class,'bill_recieve_id','id');
+    }
+    public function com_invoice()
+    {
+        return $this->hasMany(BtCommercialInvoice::class,'bill_recieve_id','id');
+    }
+
+    public function unit()
+    {
+        return $this->belongsTo(Unit::class,'unit_id','hr_unit_id');
+    }
+
+}

@@ -1,0 +1,692 @@
+<?php
+
+namespace App\Http\Controllers\Merch\Foc;
+
+use DB;
+use App\User;
+use App\Models\Merch\Style;
+use Illuminate\Http\Request;
+use App\Models\Merch\MrFocItem;
+use App\Http\Controllers\Controller;
+use App\Models\Commercial\CmPiMaster;
+use Illuminate\Support\Facades\Cache;
+use App\Models\Merch\MrCommonApproval;
+use App\Models\Commercial\SalesContract;
+use App\Notifications\Merch\NotifyWithEmail;
+use App\Models\Commercial\SalesContractAmend;
+use App\Models\Commercial\SalesContractOrder;
+use App\Notifications\Merch\PITTPaymentApprovalNotification;
+
+class FocTrackingController extends Controller
+{
+    /**
+     * Display a listing of the resource.
+     *
+     * @return \Illuminate\Http\Response
+     */
+    public function index()
+    {
+        $buyer = buyer_by_id();
+        $unit = DB::table('hr_unit')->get()->keyBy('hr_unit_id');
+        $supplier = supplier_by_id();
+        $import_foc = DB::table('mbmcomm.import_foc')->where('mr_foc_id', '!=', null)->get()->keyBy('mr_foc_id');
+        $data = DB::table('mr_foc as a')
+            ->leftJoin('mr_style as b', 'a.style_id', 'b.stl_id')
+            ->leftJoin('cm_sales_contract as c', 'a.cm_sales_contract_id', 'c.id')
+            ->leftJoin('cm_file as d', 'c.file_no_id', 'd.id')
+            ->leftJoin('mr_booking_masters as e', 'a.mr_booking_master_id', 'e.id')
+            ->leftJoin('mr_order_entry as f', 'a.order_id', 'f.order_id')
+            ->leftJoin('cm_pi_master as g', 'a.cm_pi_master_id', 'g.id')
+            ->select('a.*', 'b.stl_no', 'c.lc_contract_no', 'd.file_no', 'e.mr_booking_id as booking_no', 'f.order_code', 'g.tt_approval_status')
+            ->orderBy('a.id', 'desc')
+            ->get();
+
+        collect($data)->map(function ($q) use ($buyer, $unit, $supplier, $import_foc) {
+            $q->created_at = isset($q->created_at) ? date('Y-m-d', strtotime($q->created_at)) : null;
+            $q->buyer_name = $buyer[$q->buyer_id]->b_name ?? null;
+            $q->unit_name = $unit[$q->unit_id]->hr_unit_short_name ?? null;
+            $q->supplier_name = $supplier[$q->supplier_id]->sup_name ?? null;
+            $q->status = $import_foc->contains('mr_foc_id', $q->id);
+            $q->delivery_date = $import_foc[$q->id]->delivery_date ?? null;
+            $q->challan_no = $import_foc[$q->id]->challan_no ?? null;
+            $q->delivery_unit = isset($import_foc[$q->id]->unit_id) ? $unit[$import_foc[$q->id]->unit_id]->hr_unit_short_name : null;
+            return $q;
+        });
+        return view('merch.foc_booking.index', compact('data'));
+    }
+
+    /**
+     * Show the form for creating a new resource.
+     *
+     * @return \Illuminate\Http\Response
+     */
+    public function create()
+    {
+        try {
+            $data['buyer'] = buyer_by_id();
+            $data['unit'] = unit_by_id();
+            $data['supplier'] = collect(supplier_by_id())->where('status', 1);
+            $data['items'] = collect(item_by_id())->whereNotIn('item_name', ['Thread', 'Zipper', 'Hidden Zipper', 'Drawcord', 'D-CORE']);
+            $data['uom'] = uom_by_id();
+            $data['color'] = material_color_by_id();
+            $data['type'] = 'success';
+            return $data;
+        } catch (\Exception $e) {
+            $data['message'] = $e->getMessage();
+            $data['type'] = 'success';
+            return $data;
+        }
+    }
+
+    /**
+     * Store a newly created resource in storage.
+     *
+     * @param  \Illuminate\Http\Request  $request
+     * @return \Illuminate\Http\Response
+     */
+    public function store(Request $request)
+    {
+        DB::beginTransaction();
+        try {
+            $item = item_by_id();
+            $bookingID = rand(0, 10000) . date('ymd') . $request->supplier;
+            $booking_master_id = DB::table('mr_booking_masters')->insertGetId([
+                'unit_id' => $request->unit ?? null,
+                'mr_booking_id' => $bookingID ?? null,
+                'mr_buyer_b_id' => $request->buyer ?? null,
+                'mr_supplier_sup_id' => $request->supplier ?? null,
+                'created_by' => auth()->user()->id,
+            ]);
+
+            $sales_contract = SalesContract::where('id', $request->contract_id)->first();
+            // $cm_pi_master_id = null;
+            // if (isset($request->tt) && $request->tt == "Yes") {
+            $cm_pi_master_id = DB::table('cm_pi_master')->insertGetId([
+                'pi_no' => $bookingID,
+                'mr_supplier_sup_id' => $request->supplier ?? null,
+                'pi_date' => date("Y-m-d"),
+                'pi_category' => supplier_by_id()[$request->supplier]->sup_type ?? null,
+                'pi_status' => 'Active',
+                'created_at' => date('Y-m-d H:i:s'),
+                'mr_buyer_b_id' => $request->buyer,
+                'unit_id' => $request->unit,
+                'created_by' => auth()->user()->id,
+                'status' => 0,
+                'booking_master_id' => $booking_master_id,
+                'booking_sup_id' => $request->supplier,
+                'tt_foc_type' => (isset($request->tt) && $request->tt == "Yes") ? 2 : 3,
+                'tt_payment_type' => isset($request->payment) && $request->payment == "Yes" ? 1 : 0,
+                'contract_id' => $sales_contract->id,
+            ]);
+
+            $total_pi_qty = 0;
+            $total_pi_value = 0;
+            // }
+
+            $foc_no = $this->autoCode();
+            $foc_id = DB::table('mr_foc')->insertGetId([
+                'foc_no' => $foc_no,
+                'courier_no' => $request->courier_no ?? null,
+                'buyer_id' => $request->buyer,
+                'supplier_id' => $request->supplier,
+                'unit_id' => $request->unit,
+                'tt_type' => (isset($request->tt) && $request->tt == "Yes") ? 1 : 0,
+                'tt_payment_type' => (isset($request->payment) && $request->payment == "Yes") ? 1 : 0,
+                // 'style_id' => $style->stl_id,
+                'cm_sales_contract_id' => $sales_contract->id,
+                'mr_booking_master_id' => $booking_master_id,
+                'cm_pi_master_id' => $cm_pi_master_id ?? null,
+                // 'order_id' =>  $order_id,
+                'created_by' => auth()->user()->id,
+            ]);
+
+
+
+
+            foreach ($request->style as $style_key => $style_data) {
+                $style = Style::where('stl_no', $style_data["stl_no"])->where('mr_buyer_b_id', $request->buyer)->first();
+
+                if (!isset($style)) {
+                    $style = new Style();
+                    $style->stl_no = $style_data["stl_no"];
+                    $style->mr_buyer_b_id = $request->buyer;
+                    $style->created_by = auth()->user()->id;
+                    $style->save();
+                    DB::table('mr_stl_bom_other_costing')->insert([
+                        'mr_style_stl_id' => $style->stl_id,
+                    ]);
+                    foreach ($style_data['items'] as $item_value) {
+                        DB::table('mr_stl_bom_n_costing')->insert([
+                            'mr_style_stl_id' => $style->stl_id,
+                            'mr_material_category_mcat_id' => $item[$item_value['item_id']]->mcat_id ?? null,
+                            'mr_cat_item_id' => $item_value['item_id'] ?? null,
+                            'mr_supplier_sup_id' => $request->supplier ?? null,
+                        ]);
+                    }
+                }
+
+                $order_data['b_id'] = $request->buyer;
+                $order_code = make_order_number($order_data);
+
+                $order_id = DB::table('mr_order_entry')->insertGetId([
+                    'order_code' => $order_code ?? null,
+                    'unit_id' => $request->unit ?? null,
+                    'mr_buyer_b_id' => $request->buyer ?? null,
+                    'mr_style_stl_id' => $style->stl_id ?? null,
+                    'created_by' => auth()->user()->id,
+                    'mr_foc_id' => $foc_id,
+                ]);
+                DB::table('mr_order_bom_other_costing')->insert([
+                    'mr_style_stl_id' => $style->stl_id,
+                    'mr_order_entry_order_id' => $order_id,
+                    'mr_foc_id' => $foc_id,
+                ]);
+                foreach ($style_data['items'] as $item_value) {
+                    $order_bom_costing_booking_id = DB::table('mr_order_bom_costing_booking')->insertGetId([
+                        'mr_style_stl_id' => $style->stl_id,
+                        'mr_material_category_mcat_id' => $item[$item_value['item_id']]->mcat_id ?? null,
+                        'mr_cat_item_id' => $item_value['item_id'] ?? null,
+                        'order_id' => $order_id,
+                        'mr_supplier_sup_id' => $request->supplier ?? null,
+                    ]);
+                    $mr_booking_id = DB::table('mr_booking')->insertGetId([
+                        'mr_booking_id' => $bookingID,
+                        'mr_order_bom_costing_booking_id' => $order_bom_costing_booking_id,
+                        'mr_cat_item_mcat_id' => $item[$item_value['item_id']]->mcat_id ?? null,
+                        'mr_cat_item_id' => $item_value['item_id'] ?? null,
+                        'qty' => $item_value['qty'] ?? null,
+                        'order_id' => $order_id,
+                        'mr_supplier_sup_id' => $request->supplier ?? null,
+                    ]);
+                    $mr_foc_item_id = DB::table('mr_foc_item')->insertGetId([
+                        'mr_foc_id' => $foc_id,
+                        'item_id' => $item_value['item_id'],
+                        'article_id' => $item_value['article_id'],
+                        'color_id' => $item_value['color_id'],
+                        'description' => $item_value['description'],
+                        'unit_price' => $item_value['unit_price'],
+                        'qty' => $item_value['qty'],
+                        'garments_qty' => $item_value['garments_qty'] ?? null,
+                        'uom_id' => $item_value['uom_id'],
+                        'value' => $item_value['value'],
+                        'order_id' =>  $order_id,
+                        'booking_id' => $mr_booking_id,
+                        'mr_order_bom_costing_booking_id' => $order_bom_costing_booking_id,
+                        'style_id' => $style->stl_id,
+                        'group' => $style_key,
+                    ]);
+
+                    // if (isset($request->tt) && $request->tt == "Yes") {
+                    $total_pi_qty += isset($item_value['qty']) ? (float)$item_value['qty'] : 0;
+                    $total_pi_value += isset($item_value['value']) ? (float)$item_value['value'] : 0;
+
+                    DB::table('cm_pi_details')->insert([
+                        'order_id' => $order_id,
+                        'mr_supplier_sup_id' => $request->supplier ?? null,
+                        'mr_order_bom_costing_booking_id' => $order_bom_costing_booking_id ?? null,
+                        'mr_cat_item_mcat_id' => $item[$item_value['item_id']]->mcat_id ?? null,
+                        'mr_cat_item_id' => $item_value['item_id'] ?? null,
+                        'clr_id' => $item_value['color_id'] ?? null,
+                        'art_id' => $item_value['article_id'] ?? null,
+                        'uom' => $item_value['uom_id'] ?? null,
+                        'consumption' => 1,
+                        'req_qty' => $item_value['qty'] ?? null,
+                        'booking_qty' => $item_value['qty'] ?? null,
+                        'pi_qty' => $item_value['qty'] ?? null,
+                        'booking_id' => $mr_booking_id ?? null,
+                        'pi_id' => $cm_pi_master_id ?? null,
+                        'pi_unit_price' => $item_value['unit_price'] ?? null,
+                        'pi_value' => $item_value['value'] ?? null,
+                        'bk_consumption' => 1,
+                        'bk_unit_price' => $item_value['unit_price'] ?? null,
+                        'bk_value' => $item_value['value'] ?? null,
+                        'depends_on' => 0,
+                        'garments_qty' => $item_value['garments_qty'] ?? null,
+                        'description' => $item_value['description'],
+                        'foc_item_id' => $mr_foc_item_id,
+                    ]);
+                    // }
+                }
+            }
+
+            DB::table('cm_pi_master')->where('id', $cm_pi_master_id)->update([
+                'total_pi_value' => $total_pi_value,
+                'total_pi_qty' => $total_pi_qty,
+            ]);
+            if (isset($request->tt) && $request->tt == "Yes") {
+                $getProcess = CmPiMaster::getTTProcess();
+                if ($getProcess != null && count($getProcess->active_process) > 0) {
+                    $firstStage = $getProcess->active_process[0];
+                    $approval = [
+                        'process_id' => $firstStage->id,
+                        'approval_name' => 'pi_tt_payment',
+                        'description' => 'PI TT Payment Approval',
+                        'subject_type' => 'App\Models\Commercial\CmPiMaster',
+                        'subject_id' => $cm_pi_master_id,
+                        'causer_type' => 'App\User',
+                        'position' => 1,
+                        'stage_status' => $firstStage->serial,
+                        'permission' => $firstStage->permission,
+                        'created_by' => auth()->user()->id,
+                        'created_at' => date('Y-m-d H:i:s')
+                    ];
+
+                    $mail_notification_data = $approval;
+                    $mail_notification_data['notifiable_type'] = 'pi_tt_payment';
+                    $mail_notification_data['mail_subject'] = $bookingID . ' TT Payment Approval Notification';
+                    $mail_notification_data['mail_body'] = 'This is to inform you that PI No.: <b>"' . $bookingID . '"</b> is
+                    pending for TT payment approval process. Please kindly click the below button to complete the approval process.';
+
+                    $notified_users = [];
+
+                    $users = User::permission($firstStage->permission)->get();
+                    if (!$users->isEmpty()) {
+                        foreach ($users as $user) {
+                            array_push($notified_users, $user->id);
+                            $mail_notification_data['btn_link'] = url('verify-pi-tt-payment-approval-url?email=' . $user->email . '&&_token=' . base64_encode('pi_tt_payment'));
+                            $user->notify((new PITTPaymentApprovalNotification($mail_notification_data))->delay(now()->addSeconds(2)));
+                        }
+                    }
+                    $approval['notified_id'] = implode(",", $notified_users);
+                    MrCommonApproval::insertOrIgnore($approval);
+                    Cache::forget('typewise_approval_count');
+                }
+            }
+
+
+
+
+            // if (!isset($sales_contract)) {
+            //     $sales_contract = new SalesContract();
+            //     $sales_contract->mr_buyer_b_id = $request->buyer;
+            //     $sales_contract->hr_unit_id = $request->unit;
+            //     $sales_contract->contract_no_by = $request->contract_source;
+            //     $sales_contract->lc_contract_no = $request->contract_no;
+            //     $sales_contract->contract_issue_date = date('Y-m-d');
+            //     $sales_contract->lc_contract_type = 'FOC';
+            //     $sales_contract->created_by = auth()->user()->id;
+            //     $sales_contract->save();
+
+            //     $sales_contract_amend = new SalesContractAmend();
+            //     $sales_contract_amend->amend_no = 0;
+            //     $sales_contract_amend->elc_amend_date = date('Y-m-d');
+            //     $sales_contract_amend->contract_qty = 0;
+            //     $sales_contract_amend->cm_sales_contract_id = $sales_contract->id;
+            //     $sales_contract_amend->created_by = auth()->user()->id;
+            //     $sales_contract_amend->save();
+
+            //     $sales_contract_order = new SalesContractOrder();
+            //     $sales_contract_order->cm_sales_contract_id = $sales_contract->id;
+            //     $sales_contract_order->mr_order_entry_order_id = $order_id;
+            //     $sales_contract_order->cm_sales_contract_amend_id = $sales_contract_amend->id;
+            //     $sales_contract_order->stl_id = $style->stl_id;
+            //     $sales_contract_order->order_type = 2;
+            //     $sales_contract_order->save();
+            // }
+
+
+
+            $data["btn_link"] = url("commercial/import/foc_entry_list");
+
+            $data["subject"] = "New FOC No. $foc_no";
+            $data['body'] = 'This is to inform you that a new FOC No. <b>"' . $foc_no . '"</b> has been created by <b>' . auth()->user()->name . '</b>.';
+            $users = User::permission("FOC Created Notification")->get();
+
+            if (!$users->isEmpty()) {
+                foreach ($users as $user) {
+                    $user->notify(
+                        (new NotifyWithEmail($data))->delay(
+                            now()->addSeconds(2)
+                        )
+                    );
+                }
+            }
+
+            DB::commit();
+            $data['type'] = 'success';
+            $data['message'] = 'Successfully Foc Tracking inserted';
+            return $data;
+        } catch (\Exception $e) {
+            DB::rollback();
+            $data['type'] = 'error';
+            $data['message'] = $e->getMessage();
+            return $data;
+        }
+    }
+
+    /**
+     * Display the specified resource.
+     *
+     * @param  int  $id
+     * @return \Illuminate\Http\Response
+     */
+    public function show($id)
+    {
+        //
+    }
+
+    /**
+     * Show the form for editing the specified resource.
+     *
+     * @param  int  $id
+     * @return \Illuminate\Http\Response
+     */
+    public function edit($id)
+    {
+        try {
+            $data['buyer'] = buyer_by_id();
+            $data['unit'] = unit_by_id();
+            $data['supplier'] = supplier_by_id();
+            $data['items'] = item_by_id();
+            $data['uom'] = uom_by_id();
+            $data['color'] = material_color_by_id();
+            $foc_items = DB::table('mr_foc_item')->where('mr_foc_id', $id)->get();
+            $style = DB::table('mr_style')->whereIn('stl_id', $foc_items->pluck('style_id')->unique())->get()->keyBy('stl_id') ?? null;
+            $foc_items = $foc_items->groupBy('group') ?? null;
+            $data['foc_items'] = collect($foc_items)->map(function ($q) use ($style) {
+                $p = collect(['stl_no' => $style[$q->first()->style_id]->stl_no ?? null, 'items' => $q]);
+                return $p;
+            });
+            $data['type'] = 'success';
+            return $data;
+        } catch (\Exception $e) {
+            $data['message'] = $e->getMessage();
+            $data['type'] = 'success';
+            return $data;
+        }
+    }
+
+    /**
+     * Update the specified resource in storage.
+     *
+     * @param  \Illuminate\Http\Request  $request
+     * @param  int  $id
+     * @return \Illuminate\Http\Response
+     */
+    public function update(Request $request, $id)
+    {
+        DB::beginTransaction();
+        try {
+            $item = item_by_id();
+            $mr_foc = DB::table('mr_foc')->where('id', $id)->first();
+            $cm_pi_master_id = $mr_foc->cm_pi_master_id ?? null;
+
+            $pi_master =  CmPiMaster::findOrFail($cm_pi_master_id);
+            $pi_master->mr_supplier_sup_id = $request->supplier ?? null;
+            $pi_master->pi_category = supplier_by_id()[$request->supplier]->sup_type ?? null;
+            $pi_master->updated_at = date('Y-m-d H:i:s');
+            $pi_master->mr_buyer_b_id = $request->buyer;
+            $pi_master->unit_id = $request->unit;
+            $pi_master->updated_by = auth()->user()->id;
+            $pi_master->booking_sup_id = $request->supplier;
+            $pi_master->tt_foc_type = (isset($request->tt) && $request->tt == "Yes") ? 2 : 3;
+            $pi_master->tt_payment_type = isset($request->payment) && $request->payment == "Yes" ? 1 : 0;
+            $pi_master->contract_id = $request->contract_id;
+            $pi_master->update();
+
+            DB::table('cm_pi_details')->where('pi_id', $cm_pi_master_id)->update(
+                [
+                    'mr_supplier_sup_id' => $request->supplier ?? null,
+                ]
+            );
+            // if (isset($request->tt) && $request->tt == "Yes") {
+            //     if (!isset($mr_foc->cm_pi_master_id)) {
+            //         $pi_no = rand(0, 10000) . date('ymd') . $request->supplier;
+            //         $cm_pi_master_id = DB::table('cm_pi_master')->insertGetId([
+            //             'pi_no' => $pi_no,
+            //             'mr_supplier_sup_id' => $request->supplier ?? null,
+            //             'pi_date' => date("Y-m-d"),
+            //             'pi_category' => supplier_by_id()[$request->supplier]->sup_type ?? null,
+            //             'pi_status' => 'Active',
+            //             'created_at' => date('Y-m-d H:i:s'),
+            //             'mr_buyer_b_id' => $request->buyer,
+            //             'unit_id' => $request->unit,
+            //             'created_by' => auth()->user()->id,
+            //             'status' => 0,
+            //             'booking_master_id' => $mr_foc->mr_booking_master_id,
+            //             'booking_sup_id' => $request->supplier,
+            //             'tt_foc_type' => 2,
+            //             'tt_payment_type' => isset($request->payment) && $request->payment == "Yes" ? 1 : 0,
+            //             'contract_id' => $request->contract_id,
+            //         ]);
+
+            //         $total_pi_qty = 0;
+            //         $total_pi_value = 0;
+            //     }
+            // }
+
+            DB::table('mr_foc')->where('id', $id)->update([
+                'courier_no' => $request->courier_no ?? null,
+                'buyer_id' => $request->buyer,
+                'supplier_id' => $request->supplier,
+                'unit_id' => $request->unit,
+                'tt_type' => (isset($request->tt) && $request->tt == "Yes") ? 1 : 0,
+                'tt_payment_type' => (isset($request->payment) && $request->payment == "Yes") ? 1 : 0,
+                // 'style_id' => $style->stl_id,
+                'cm_sales_contract_id' => $request->contract_id,
+                'cm_pi_master_id' => $cm_pi_master_id ?? null,
+                'updated_by' => auth()->user()->id,
+            ]);
+
+            $mr_foc_item_ids = DB::table('mr_foc_item')->where('mr_foc_id', $id)->pluck('id');
+            $new_mr_foc_item_ids = [];
+
+            foreach ($request->style as $style_key => $style_data) {
+                $style = Style::where('stl_no', $style_data["stl_no"])->where('mr_buyer_b_id', $request->buyer)->first();
+                if (!isset($style)) {
+                    $style = new Style();
+                    $style->stl_no = $style_data["stl_no"];
+                    $style->mr_buyer_b_id = $request->buyer;
+                    $style->created_by = auth()->user()->id;
+                    $style->save();
+                    DB::table('mr_stl_bom_other_costing')->insert([
+                        'mr_style_stl_id' => $style->stl_id,
+                    ]);
+                    foreach ($style_data['items'] as $item_value) {
+                        DB::table('mr_stl_bom_n_costing')->insert([
+                            'mr_style_stl_id' => $style->stl_id,
+                            'mr_material_category_mcat_id' => $item[$item_value['item_id']]->mcat_id ?? null,
+                            'mr_cat_item_id' => $item_value['item_id'] ?? null,
+                            'mr_supplier_sup_id' => $request->supplier ?? null,
+                        ]);
+                    }
+                }
+
+                foreach ($style_data['items'] as $item_value) {
+                    $mr_foc_item = MrFocItem::updateOrCreate(
+                        ['id' => $item_value['id'] ?? null, 'mr_foc_id' => $id],
+                        [
+                            'item_id' => $item_value['item_id'],
+                            'article_id' => $item_value['article_id'],
+                            'color_id' => $item_value['color_id'],
+                            'description' => $item_value['description'],
+                            'unit_price' => $item_value['unit_price'],
+                            'qty' => $item_value['qty'],
+                            'garments_qty' => $item_value['garments_qty'] ?? null,
+                            'uom_id' => $item_value['uom_id'],
+                            'value' => $item_value['value'],
+                            'style_id' => $style->stl_id,
+                            'group' => $style_key,
+                        ]
+                    );
+                    if (isset($item_value['id'])) {
+                        $new_mr_foc_item_ids[] = $item_value['id'];
+                    }
+
+                    // if (isset($request->tt) && $request->tt == "Yes") {
+                    //     if (!isset($mr_foc->cm_pi_master_id)) {
+                    //         $total_pi_qty += isset($item_value['qty']) ? (float)$item_value['qty'] : 0;
+                    //         $total_pi_value += isset($item_value['value']) ? (float)$item_value['value'] : 0;
+
+                    //         DB::table('cm_pi_details')->insert([
+                    //             'order_id' => $mr_foc_item->order_id,
+                    //             'mr_supplier_sup_id' => $request->supplier ?? null,
+                    //             'mr_order_bom_costing_booking_id' => $mr_foc_item->mr_order_bom_costing_booking_id,
+                    //             'mr_cat_item_mcat_id' => $item[$item_value['item_id']]->mcat_id ?? null,
+                    //             'mr_cat_item_id' => $item_value['item_id'] ?? null,
+                    //             'clr_id' => $item_value['color_id'] ?? null,
+                    //             'art_id' => $item_value['article_id'] ?? null,
+                    //             'uom' => $item_value['uom_id'] ?? null,
+                    //             'consumption' => 1,
+                    //             'req_qty' => $item_value['qty'] ?? null,
+                    //             'booking_qty' => $item_value['qty'] ?? null,
+                    //             'pi_qty' => $item_value['qty'] ?? null,
+                    //             'booking_id' => $mr_foc_item->booking_id ?? null,
+                    //             'pi_id' => $cm_pi_master_id ?? null,
+                    //             'pi_unit_price' => $item_value['unit_price'] ?? null,
+                    //             'pi_value' => $item_value['value'] ?? null,
+                    //             'bk_consumption' => 1,
+                    //             'bk_unit_price' => $item_value['unit_price'] ?? null,
+                    //             'bk_value' => $item_value['value'] ?? null,
+                    //             'depends_on' => 0,
+                    //             'garments_qty' => $item_value['qty'],
+                    //             'description' => $item_value['description'],
+                    //             'foc_item_id' => $mr_foc_item->id,
+                    //         ]);
+                    //     }
+                    // }
+                }
+            }
+
+            $removed_mr_foc_item_ids = array_diff($mr_foc_item_ids->toArray(), $new_mr_foc_item_ids);
+            DB::table('mr_foc_item')->whereIn('id', $removed_mr_foc_item_ids)->delete();
+            if (isset($request->tt) && $request->tt == "Yes") {
+                if ($mr_foc->tt_type == "0") {
+                    // DB::table('cm_pi_master')->where('id', $cm_pi_master_id)->update([
+                    //     'total_pi_value' => $total_pi_value,
+                    //     'total_pi_qty' => $total_pi_qty,
+                    // ]);
+                    $getProcess = CmPiMaster::getTTProcess();
+                    if ($getProcess != null && count($getProcess->active_process) > 0) {
+                        $firstStage = $getProcess->active_process[0];
+                        $approval = [
+                            'process_id' => $firstStage->id,
+                            'approval_name' => 'pi_tt_payment',
+                            'description' => 'PI TT Payment Approval',
+                            'subject_type' => 'App\Models\Commercial\CmPiMaster',
+                            'subject_id' => $cm_pi_master_id,
+                            'causer_type' => 'App\User',
+                            'position' => 1,
+                            'stage_status' => $firstStage->serial,
+                            'permission' => $firstStage->permission,
+                            'created_by' => auth()->user()->id,
+                            'created_at' => date('Y-m-d H:i:s')
+                        ];
+
+                        $mail_notification_data = $approval;
+                        $mail_notification_data['notifiable_type'] = 'pi_tt_payment';
+                        $mail_notification_data['mail_subject'] = $pi_master->pi_no . ' TT Payment Approval Notification';
+                        $mail_notification_data['mail_body'] = 'This is to inform you that PI No.: <b>"' . $pi_master->pi_no . '"</b> is
+                        pending for TT payment approval process. Please kindly click the below button to complete the approval process.';
+
+                        $notified_users = [];
+
+                        $users = User::permission($firstStage->permission)->get();
+                        if (!$users->isEmpty()) {
+                            foreach ($users as $user) {
+                                array_push($notified_users, $user->id);
+                                $mail_notification_data['btn_link'] = url('verify-pi-tt-payment-approval-url?email=' . $user->email . '&&_token=' . base64_encode('pi_tt_payment'));
+                                $user->notify((new PITTPaymentApprovalNotification($mail_notification_data))->delay(now()->addSeconds(2)));
+                            }
+                        }
+                        $approval['notified_id'] = implode(",", $notified_users);
+                        MrCommonApproval::insertOrIgnore($approval);
+                        Cache::forget('typewise_approval_count');
+                    }
+                }
+            }
+
+            $data["btn_link"] = url("commercial/import/foc_entry_list");
+
+            $data["subject"] = "FOC No. $mr_foc->foc_no Update";
+            $data['body'] = 'This is to inform you that a new FOC No. <b>"' . $mr_foc->foc_no . '"</b> has been updated by <b>' . auth()->user()->name . '</b>.';
+            $users = User::permission("FOC Created Notification")->get();
+
+            if (!$users->isEmpty()) {
+                foreach ($users as $user) {
+                    $user->notify(
+                        (new NotifyWithEmail($data))->delay(
+                            now()->addSeconds(2)
+                        )
+                    );
+                }
+            }
+
+            DB::commit();
+            $data['type'] = 'success';
+            $data['message'] = 'Successfully Foc Tracking Updated';
+            return $data;
+        } catch (\Exception $e) {
+            DB::rollback();
+            $data['type'] = 'error';
+            $data['message'] = $e->getMessage();
+            return $data;
+        }
+    }
+
+    /**
+     * Remove the specified resource from storage.
+     *
+     * @param  int  $id
+     * @return \Illuminate\Http\Response
+     */
+    public function destroy($id)
+    {
+        //
+    }
+
+    public function get_style(Request $request)
+    {
+        try {
+            $data['style'] = Style::where('mr_buyer_b_id', $request->buyer_id)->get();
+            $data['type'] = 'success';
+            return $data;
+        } catch (\Exception $e) {
+            $data['message'] = $e->getMessage();
+            $data['type'] = 'success';
+            return $data;
+        }
+    }
+    public function get_article(Request $request)
+    {
+        try {
+            $data['article'] = collect(article_by_id())->where('mr_supplier_sup_id', $request->supplier_id) ?? null;
+            $data['type'] = 'success';
+            return $data;
+        } catch (\Exception $e) {
+            $data['message'] = $e->getMessage();
+            $data['type'] = 'success';
+            return $data;
+        }
+    }
+    public function get_sales_contract(Request $request)
+    {
+        try {
+            $data['sales_contract'] = DB::table('cm_sales_contract')->where('mr_buyer_b_id', $request->buyer_id)
+                // ->where('hr_unit_id', $request->unit_id)
+                ->get();
+            if ($data['sales_contract']->count() == 0) {
+                $data['sales_contract'] = DB::table('cm_sales_contract')->get();
+            }
+            $data['type'] = 'success';
+            return $data;
+        } catch (\Exception $e) {
+            $data['message'] = $e->getMessage();
+            $data['type'] = 'success';
+            return $data;
+        }
+    }
+    public function autoCode()
+    {
+        $length = 8;
+        $randstr = "";
+        srand((float) microtime() * 1000000);
+        //our array add all letters and numbers if you wish
+        $chars = array('0', '1', '2', '3', '4', '5', '6', '7', '8', '9');
+        for ($rand = 1; $rand <= $length; $rand++) {
+            $random = rand(0, count($chars) - 1);
+            $randstr .= $chars[$random];
+        }
+        return ($randstr . date('ymd'));
+    }
+}

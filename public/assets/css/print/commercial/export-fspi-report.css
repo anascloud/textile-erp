@@ -1,0 +1,75 @@
+@media print{
+    *{
+        font-family: Poppins, sans-serif;color:black;
+        /* font-weight: 400; */
+    }
+    .address{font-size: 7pt !important;}
+    .print-hide,.hidden-print{display: none;}
+    .show-print{visibility:visible;}
+    table {
+        border-collapse: collapse !important;
+        width: 100% !important;
+        margin:0 !important;
+        color: black !important;
+     
+    }
+    .table-bordered{
+        border: 0px !important;
+    }
+    .table-bordered th, .table-bordered td{
+        border: .5px solid black;
+    }
+    .custom-table td{
+       font-size: 7pt !important;
+    }
+    .c-table td{
+       font-size: 7pt !important;
+        white-space:nowrap;
+
+    }
+    .pt-6{
+       font-size: 7pt !important;
+    }
+    .custom-address p,.custom-address b{
+        margin: 0 !important;
+    }
+    span{font-size: 8pt !important;}
+    .valign-middle{
+        vertical-align: middle !important;
+    }
+    .bt-1 {
+        border-top: 1px solid #000;
+        width: 137px !important;
+    }
+    .custom-table td{
+    padding:2px;
+    font-size: 6pt !important;
+  }
+  .custom-table th{
+    padding:2px;
+    font-size: 6pt !important;
+    vertical-align: top !important;
+  }
+  .custom-table td:nth-child(5){
+    white-space: nowrap !important;
+  }
+  span p {
+    margin: 0 !important;
+  }
+
+    .bt-1 {
+        border-top: 0.5px solid #000;
+        width: 180px !important;
+    }
+    .custom-table tr{
+        page-break-inside: avoid;
+        page-break-after: auto;
+    }
+
+}
+
+@page{
+    size: auto;
+    margin: 10mm;
+}
+

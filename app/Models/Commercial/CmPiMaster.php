@@ -1,0 +1,65 @@
+<?php
+
+namespace App\Models\Commercial;
+
+use App\Models\ApprovalProcess;
+use App\Models\Commercial\CmPiBom;
+use App\Models\Hr\Unit;
+use App\Models\Merch\MrCommonApproval;
+use Illuminate\Database\Eloquent\Model;
+use Spatie\Activitylog\Traits\LogsActivity;
+
+class CmPiMaster extends Model
+{
+    use LogsActivity;
+	// public $with = ['pi_master_bom'];
+    protected $table= "cm_pi_master";
+    public $timestamps= false;
+
+    protected static $block_process = ['module'=>'Merchandising', 'name'=>'Block PI Approval'];
+    protected static $tt_process = ['module'=>'Merchandising', 'name'=>'PI TT Payment Approval'];
+    /**
+     * The attributes that aren't mass assignable.
+     *
+     * @var array
+     */
+    protected $guarded = [];
+
+    protected static $logAttributes = ['id', 'pi_no', 'total_pi_qty', 'total_pi_value'];
+    protected static $logName = 'PI';
+    protected static $logOnlyDirty = true;
+
+
+
+    public function pi_master_bom(){
+    	return $this->hasMany(CmPiBom::class, 'cm_pi_master_id','id');
+    }
+
+    public function hr_unit(){
+        return $this->belongsTo(Unit::class,'unit_id','hr_unit_id');
+    }
+
+    public static function getBlockPiProcess()
+    {
+        $module = CmPiMaster::$block_process;
+        return ApprovalProcess::getApprovalProcessByNameModule($module);
+
+    }
+
+    public function block_process()
+    {
+        return $this->hasMany(MrCommonApproval::class, 'subject_id', 'id')->where('approval_name','block_pi');
+    }
+
+    public static function getTTProcess()
+    {
+        $module = CmPiMaster::$tt_process;
+        return ApprovalProcess::getApprovalProcessByNameModule($module);
+
+    }
+
+    public function tt_process()
+    {
+        return $this->hasMany(MrCommonApproval::class, 'subject_id', 'id')->where('approval_name','pi_tt_payment');
+    }
+}

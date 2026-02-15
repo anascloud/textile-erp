@@ -1,0 +1,103 @@
+<?php
+
+use Illuminate\Routing\Router;
+use Illuminate\Support\Facades\Route;
+
+Route::get('production-tracking', 'ProductionTracking\ProductionTrackingDashboardController@dashboard')
+    ->name('production-tracking.dashboard');
+
+Route::prefix('production-tracking')->namespace('ProductionTracking')->group(function (Router $router) {
+    $router->post('get-floors-by-opr-id', 'DailyLineTargetSetupController@getFloorsByOprId');
+    $router->post('get-available-lines-for-target', 'DailyLineTargetSetupController@getAvailableLinesForTarget');
+    $router->post('generate-available-lines-for-target', 'DailyLineTargetSetupController@generateAvailableLinesForTarget');
+    $router->resource('daily-line-target-setup', 'DailyLineTargetSetupController');
+    $router->post('daily-line-target-style-setup', 'DailyLineTargetSetupController@storeStyle');
+    $router->get('floors', 'DailyLineTargetSetupController@floors');
+    $router->get('floor-lines', 'DailyLineTargetSetupController@floorLines');
+
+    $router->get('date-wise-floors', 'DailyLineTargetSetupController@getDateWiseFloors');
+    $router->get('date-and-floor-wise-lines', 'HourlyProductionController@getDateNFloorWiseLines');
+
+    $router->get('style-wise-color/{id}', 'DailyLineTargetSetupController@styleWiseColorInfo');
+    $router->get('style/{id}', 'DailyLineTargetSetupController@getStyles');
+    $router->post('colors-qty', 'DailyLineTargetSetupController@getPoQtyColorWise');
+    $router->get('daily-line-target-list', 'DailyLineTargetSetupController@dailyLineTargetSetupList');
+
+    $router->get('daily-production-list', 'DailyProductionListController@index');
+    $router->delete('daily-production-list/{id}', 'DailyProductionListController@destroy');
+    $router->get('daily-production-list-data', 'DailyProductionListController@getDailyProductionData');
+    $router->get('daily-production-list-report', 'DailyProductionListController@getDailyProductionReport');
+    $router->get('daily-production-list-export-excel', 'DailyProductionListController@getDailyProductionExcelExport');
+
+    // daily production entry
+    $router->resource('daily-production', 'DailyProductionController');
+    $router->post('daily-production/delete-pos', 'DailyProductionController@deletePos');
+    $router->post('daily-production-po', 'DailyProductionController@getPo');
+    $router->post('daily-production-size-qty', 'DailyProductionListController@getDailyProductionSizeQty');
+
+    $router->post('out-status-change', 'DailyProductionController@outStatusChange');
+    $router->post('total-out-quantity', 'DailyProductionController@totalOutQuantity');
+    // check line loading
+    $router->get('production-line-loading-check', 'DailyProductionController@lineLoadCheck');
+
+    // hourly production
+    $router->post('hourly-production-outputs/increment', 'HourlyProductionController@increment');
+    $router->post('hourly-production-outputs/decrement', 'HourlyProductionController@decrement');
+    $router->get('hourly-production-outputs/get-line-targets', 'HourlyProductionController@getLineTargets');
+    $router->get('hourly-production-outputs', 'HourlyProductionController@index');
+    $router->post('hourly-production-outputs', 'HourlyProductionController@showByDailyProductionId');
+    $router->post('hourly-production-outputs/new', 'HourlyProductionController@store');
+    $router->put('hourly-production-outputs/{id}', 'HourlyProductionController@update');
+
+    // hourly production report
+    $router->get('hourly-production-status', 'HourlyProductionStatusController@index');
+    $router->get('hourly-production-status-real-time', 'HourlyProductionStatusController@indexForTV');
+    $router->post('hourly-production-status', 'HourlyProductionStatusController@getHourlyProductionData');
+
+    // daily production report
+    $router->get('daily-production-status', 'DailyProductionStatusController@index');
+    $router->post('daily-production-status', 'DailyProductionStatusController@getDailyProductionData');
+    $router->get('daily-production-status/report-data-excel', 'DailyProductionStatusController@dailyProductionStatusExcel');
+
+    // sewing wip report
+    $router->get('sewing_wip_report', 'SewingWIPReportController@index');
+    $router->post('sewing_wip_report', 'SewingWIPReportController@getDailyProductionData');
+    $router->get('sewing_wip_report/report-data-excel', 'SewingWIPReportController@sewingWIPReportExcel');
+
+    //color wise report
+    $router->get('color_wise_report', 'DailyProductionListController@colorWiseReport');
+
+    //cutting production report 
+    $router->resource('cutting_production_report', 'CuttingProductionReportController');
+    $router->get('cutting_production_excel_report', 'CuttingProductionReportController@excelReport');
+
+    //wash production report
+    $router->get('wash_production_report', 'WashProductionReportController@index');
+    $router->post('wash_production_report', 'WashProductionReportController@getDailyProductionData');
+    $router->get('wash_production_report/report-data-excel', 'WashProductionReportController@dailyProductionStatusExcel');
+
+    //wash send receive status report 
+    $router->resource('wash_send_receive_status','WashSendReceiveStatusController');
+    $router->get('wash_send_receive_excel_report','WashSendReceiveStatusController@excelReport');
+
+    //daily finishing report 
+    $router->resource('daily_finishing_report','FinishingProductionStatusController');
+    $router->get('daily_finishing_excel_report','FinishingProductionStatusController@excelReport');
+
+    // line loading plan
+    $router->resource('line-loading-plan', 'LineLoadingPlanController');
+    $router->post('line-loading-plan-import', 'LineLoadingPlanController@upload');
+
+     //style po filter
+    $router->get('get-style-po-list', 'CuttingProductionReportController@getStylePO');
+
+
+
+});
+
+Route::prefix('production')->namespace('Production\Finance')->group(function (Router $router) {
+    // production state journal
+   $router->get('production-state-journal', 'ProductionStateJournalController@index');
+   $router->post('production-state-journal/gather-production-financial-data', 'ProductionStateJournalController@gatherProductionFinancialData');
+   $router->post('production-state-journal/generate-journal', 'ProductionStateJournalController@generateJournal');
+});

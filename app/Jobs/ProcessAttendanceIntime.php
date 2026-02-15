@@ -1,0 +1,151 @@
+<?php
+
+namespace App\Jobs;
+
+use App\Helpers\EmployeeHelper;
+use App\Jobs\ProcessUnitWiseSalary;
+use App\Models\Employee;
+use App\Models\Hr\Absent;
+use App\Models\Hr\HolidayRoaster;
+use App\Models\Hr\HrLateCount;
+use App\Models\Hr\Shift;
+use App\Models\Hr\YearlyHolyDay;
+use App\Repository\Hr\ShiftRepository;
+use Carbon\Carbon;
+use DB;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\SerializesModels;
+
+class ProcessAttendanceIntime implements ShouldQueue
+{
+    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
+    /**
+     * Create a new job instance.
+     *
+     * @return void
+     */
+    public $tries = 5;
+    public $tableName;
+    public $tId;
+    public $unitId;
+    public function __construct($tableName, $tId, $unitId)
+    {
+        $this->tableName = $tableName;
+        $this->tId = $tId;
+        $this->unitId = $unitId;
+    }
+
+    /**
+     * Execute the job.
+     *
+     * @return void
+     */
+    public function handle(ShiftRepository $shiftRepository)
+    {
+        $getEmpAtt = DB::table($this->tableName)->where('id', $this->tId)->first();
+        if($getEmpAtt != null){
+            $getEmployee = Employee::
+                where('as_id', $getEmpAtt->as_id)
+                ->first();
+            if($getEmployee != null && $getEmployee->shift != null){
+
+                // check today holiday but working day count
+                $today = Carbon::parse($getEmpAtt->in_date)->format('Y-m-d');
+                $year = Carbon::parse($getEmpAtt->in_time)->format('Y');
+                $month = Carbon::parse($getEmpAtt->in_time)->format('m');
+                $yearMonth = $year.'-'.$month; 
+                //check absent table if exists then delete
+                $getAbsent = Absent::
+                where('date', $today)
+                ->where('associate_id', $getEmployee->associate_id)
+                ->first();
+                if($getAbsent != null){
+                    Absent::
+                    where('id', $getAbsent->id)
+                    ->delete();
+                }
+
+                // check today holiday but working day count
+                $dayStatus = EmployeeHelper::employeeDateWiseStatus($today, $getEmployee->associate_id, $getEmployee->as_unit_id, $getEmployee->shift_roaster_status);
+                
+                $cIn = strtotime(date("H:i", strtotime($getEmpAtt->in_time)));
+                
+                // -----
+                $unitId = $getEmployee->as_unit_id;
+                
+                $getShift = $shiftRepository->getEmployeeShiftByDate($getEmployee->associate_id, $getEmpAtt->in_date);
+
+                $shift = $getShift->time;
+                $shiftName    = $shift->hr_shift_name;
+                
+                $shiftStart   = $shift->hr_shift_start_time;
+                $shiftEnd     = $shift->hr_shift_end_time;
+                $shiftBreak   = $shift->hr_shift_break_time;
+                $punch_date = $getEmpAtt->in_date;
+
+                $shiftStartHour = Carbon::createFromFormat('Y-m-d H:i:s', $punch_date." ".$shiftStart);
+                // $shiftEndHour = Carbon::createFromFormat('Y-m-d H:i:s', $punch_date." ".$shiftEnd);
+                // $cShifStart = strtotime(date("H:i", strtotime($shiftStart)));
+                // $cShifEnd = strtotime(date("H:i", strtotime($shiftEnd)));
+                // $cBreak = $shiftBreak*60;
+                
+                $cOut = null;
+                $overtimes = 0;
+                //late count
+                $getLateCount = HrLateCount::getUnitShiftIdWiseCheckExists($getEmployee->as_unit_id, $shiftName);
+                if($getLateCount != null){
+                    if($today >= $getLateCount->date_from && $today <= $getLateCount->date_to){
+                        $lateTime = $getLateCount->value;
+                    }else{
+                        $lateTime = $getLateCount->default_value;
+                    }
+                }else{
+                    $lateTime = 2;
+                }
+                
+                $addMin = '+'.$lateTime.' minute';
+                $cInTime = strtotime(date('Y-m-d H:i:s', strtotime($getEmpAtt->in_time)));
+                $addMinSec = '+'.$lateTime.' minute +1 seconds';
+                $late_start = date('Y-m-d H:i:s', strtotime($addMinSec, strtotime($shiftStartHour)));
+                $inTime = strtotime(date('Y-m-d H:i:s', strtotime($addMin, strtotime($shiftStartHour))));
+                if($dayStatus == 'OT'){
+                    $late = 0;
+                }else if($cInTime > $inTime  || $getEmpAtt->remarks == 'DSI'){
+                    $late = 1;
+                }else{
+                    $late = 0;
+                }
+
+                // update attendance table ot_hour   
+                DB::table($this->tableName)
+                ->where('id', $this->tId)
+                ->update([
+                    'late_start' => $late_start,
+                    'late_status' => $late
+                ]);
+
+                $queuesal = 'salarygenerate';
+                if($this->unitId == 2){
+                    $queuesal = 'ceilsalarygenerate';
+                }
+                
+                if($month == date('m')){
+                    $totalDay = date('d');
+                }else{
+                    $totalDay = Carbon::parse($yearMonth)->daysInMonth;
+                }
+
+                $queue = (new ProcessUnitWiseSalary($this->tableName, $month, $year, $getEmployee->as_id, $totalDay))
+                        ->onQueue($queuesal)
+                        ->delay(Carbon::now()->addSeconds(2));
+                        dispatch($queue);
+                 
+            }
+        }
+            
+    }
+}

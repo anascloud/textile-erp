@@ -1,0 +1,13 @@
+@page {
+    margin: 0;
+}
+
+@media print {
+    html,
+    body,
+    #printAreaScbg {
+        width: 205mm;
+        height: 286.9mm;
+        font-size: 12px;
+    }
+}

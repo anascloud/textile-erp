@@ -1,0 +1,2356 @@
+<?php
+
+namespace App\Http\Controllers\Merch;
+
+use App\Http\Controllers\Controller;
+use App\Models\Merch\BomCosting;
+use App\Models\Merch\BomOtherCosting;
+use App\Models\Merch\MrCommonApproval;
+use App\Models\Merch\MrOrderBooking;
+use App\Models\Merch\MrOrderSizeQty;
+use App\Models\Merch\MrTnaAction;
+use App\Models\Merch\OperationCost;
+use App\Models\Merch\OrderBomCostingBooking;
+use App\Models\Merch\OrderBomOtherCosting;
+use App\Models\Merch\OrderEntry;
+use App\Models\Merch\OrderOperationNCost;
+use App\Models\Merch\PurchaseOrder;
+use App\Models\Merch\Reservation;
+use App\Models\Merch\Style;
+use App\Models\Merch\StyleSizeGroup;
+use App\Models\Merch\TnaLibrary;
+use App\Notifications\Merch\OrderUnitApprovalNotification;
+use App\Notifications\Merch\PlannerNotification;
+use App\Services\Merch\OrderService;
+use App\Services\Merch\StyleService;
+use App\User;
+use DB;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Str;
+use PDF;
+use Response;
+use Yajra\DataTables\DataTables;
+
+class OrderController extends Controller
+{
+    protected $orderService;
+    protected $styleService;
+
+    public function __construct(OrderService $orderService, StyleService $styleService)
+    {
+        ini_set("zlib.output_compression", 1);
+        $this->orderService = $orderService;
+        $this->styleService = $styleService;
+    }
+    /**
+     * Display a listing of the resource.
+     *
+     * @return \Illuminate\Http\Response
+     */
+    public function index()
+    {
+        // $d = $this->orderOrcStore('1746','3044');
+        // $d = $this->orderOrcMultiStore();
+        // dd($d);
+        $unitList = unit_by_id();
+        $unitList = collect($unitList)->pluck(
+            "hr_unit_short_name",
+            "hr_unit_id"
+        );
+        $buyerList = buyer_by_id();
+        $buyerList = collect($buyerList)->pluck("b_shortname", "b_id");
+
+        $brandList = brand_by_id();
+        return view("merch.order.list",compact("unitList", "buyerList", "brandList"));
+    }
+
+    /**
+     * Show the form for creating a new resource.
+     *
+     * @return \Illuminate\Http\Response
+     */
+    public function create(Request $request)
+    {
+        if (isset($request->stl_id) && $request->stl_id != "") {
+            $style = Style::getStyleIdWiseStyleInfo($request->stl_id, ["stl_id","stl_no","prd_type_id","mr_season_se_id","stl_year","mr_brand_br_id","mr_buyer_b_id","unit_id","stl_product_name","stl_smv", "gmt_id"]);
+
+            $season = season_by_id();
+            $productType = product_type_by_id();
+            $garmentsType = garment_type_by_id();
+            $brand = brand_by_id();
+            //$unitList = unit_by_id();
+            $unitList = collect(unit_by_id())
+                ->whereNotIn('hr_unit_id', [4,5,9])
+                ->pluck("hr_unit_name", "hr_unit_id")
+                ->toArray();
+            $buyerList = buyer_by_id();
+
+            $sales_contracts = DB::table('cm_sales_contract')->select('id','lc_contract_no')->where('mr_buyer_b_id',$style->mr_buyer_b_id)->get();
+            $contractId = collect($sales_contracts)->last()->id??'';
+
+            $styleSizeGroup = DB::table('mr_stl_size_group as a')
+                ->leftJoin('mr_product_size as b', 'a.mr_product_size_group_id', 'b.mr_product_size_group_id')
+                ->where('a.mr_style_stl_id', $request->stl_id)
+                ->select('b.*')->get();
+            $styleSizeGroupFound = 'found';
+            if($styleSizeGroup->count()==0){
+                $styleSizeGroupFound = 'not_found';
+            }
+            $upPrdType = collect($productType)->where('status', 1)->pluck('prd_type_name', 'prd_type_id');
+            // $upGmType = collect($garmentsType)->where('status', 1);
+            return view("merch.order.create", compact("style","season","productType","brand","unitList","buyerList","styleSizeGroup","styleSizeGroupFound","sales_contracts",'contractId', "garmentsType", "upPrdType"));
+        }
+        return view("merch.order.create");
+    }
+
+    /**
+     * Store a newly created resource in storage.
+     *
+     * @param  \Illuminate\Http\Request  $request
+     * @return \Illuminate\Http\Response
+     */
+    public function store(Request $request)
+    {
+        $input = $request->all();
+        
+        $data["type"] = "error";
+        $data["stl_size_group"] = "";
+        $input["created_by"] = auth()->user()->id;
+        if (!isset($input["hr_unit_id"])) {
+            $input["hr_unit_id"] = $input["unit_id"];
+        } else {
+            $input["unit_id"] = $input["hr_unit_id"];
+        }
+        
+        if (!isset($input["b_id"])) {
+            $input["b_id"] = $input["mr_buyer_b_id"];
+        }
+        
+        // $input["mr_buyer_b_id"] = $input["b_id"];
+        // check order month to pcd 
+        $checkPcd = date('Y-m-25', strtotime('-1 month', strtotime($input['order_year_month'].'-01')));
+        /*if($checkPcd > $input['pcd']){
+            $data['error_type'] = 'pcd';
+            $data['message'] = 'Your PCD date must be at least or above '.$checkPcd.', based on the order month';
+            return response()->json($data);
+        }*/
+
+        DB::beginTransaction();
+        try {
+            if($input["res_year_month"] == null || $input["res_year_month"] == ''){
+                $input["res_year_month"] = $input['order_year_month'];
+            }
+            $resYearMonth = explode("-", $input["res_year_month"]);
+            $input["res_month"] = $resYearMonth[1];
+            $input["res_year"] = $resYearMonth[0];
+            $order = OrderEntry::getResIdWiseOrder($input["res_id"]);
+            $orderQty = $order->sum ?? 0;
+            if ($input['order_type'] != '2') {
+                $input["res_quantity"] = $input["res_quantity"] + $orderQty;
+                // check reservation exists
+                if(isset($request->new_prd_type_id) && $request->new_prd_type_id != ''){
+                    $input['prd_type_id'] = $request->new_prd_type_id;
+                }
+                $getRes = Reservation::checkReservationIdWise($input);
+                // dd($getRes, $input);
+                if ($getRes != null) {
+                    $input["res_id"] = $getRes->id;
+                    $up = Reservation::findOrFail($input["res_id"]);
+                    $up->update($input);
+                } else {
+                    // create reservation
+                    $input["res_id"] = Reservation::create($input)->id;
+                }
+            }
+            // check & create order base on mr_style_stl_id
+            if (
+                $input["mr_style_stl_id"] == null ||
+                $input["mr_style_stl_id"] == ""
+            ) {
+                DB::rollback();
+                $data["message"] = "Style Not Found!";
+                return response()->json($data);
+            } else {
+                if ($input['order_type'] != '2') {
+                    $styleSizeGroup = StyleSizeGroup::getSizeGroupIdStyleWise(
+                        $input["mr_style_stl_id"]
+                    );
+                    if (!$styleSizeGroup) {
+                        DB::rollback();
+                        $data["stl_size_group"] = "not found";
+                        $data["message"] = "Size Group Not Found!";
+                        return response()->json($data);
+                    }
+                }
+            }
+            // check order qty > reservation qty
+            if ($input['order_type'] != '2') {
+                if ($input["mr_buyer_b_id"] != '140' && $input["order_qty"] > $input["res_quantity"]) {
+                    DB::rollback();
+                    $data["message"] =
+                        "Order quantity can't be larger then Reservation Quantity!";
+                    return response()->json($data);
+                }
+            }
+            $ordYearMonth = explode("-", $input["order_year_month"]);
+            $input["order_month"] = $ordYearMonth[1];
+            $input["order_year"] = $ordYearMonth[0];
+            $input["bom_status"] = 0;
+            $input["costing_status"] = 0;
+            // order entry
+            $input["order_code"] = make_order_number(
+                $input,
+                $input["order_year"]
+            );
+
+            $checkOrder = OrderEntry::getCheckOrderExists($input);
+
+            // dd($checkOrder);
+            if ($checkOrder == true) {
+                DB::rollback();
+                $data["message"] = "Order Already Exists";
+                return response()->json($data);
+            }
+            $style = Style::find($input["mr_style_stl_id"]);
+            $input["mr_team_id"] = $style->mr_team_id ?? null;
+            if ($input['order_type'] == '2') {
+                $input['costing_status'] = 1;
+                $input['bom_status'] = 1;
+            }
+
+            $order = OrderEntry::create($input);
+            $orderId = $order->order_id;
+
+            $tna_libraries = TnaLibrary::whereBetween("id", [2, 11])->get();
+            $order_tna_actions = [];
+            if (!$tna_libraries->isEmpty() && $orderId) {
+                foreach ($tna_libraries as $value) {
+                    $order_tna_actions[] = [
+                        "tna_action_id" => $orderId,
+                        "tna_action_type" => 2,
+                        "mr_tna_library_id" => $value->id,
+                        "created_by" => auth()->user()->id,
+                        "created_at" => date("Y-m-d H:i:s"),
+                    ];
+                }
+                if (count($order_tna_actions) > 0) {
+                    MrTnaAction::insert($order_tna_actions);
+                }
+            }
+            
+            // style BOM & Costing
+            $stlBomCosting = BomCosting::getStyleWiseItem(
+                $input["mr_style_stl_id"],
+                "all"
+            );
+            $order_qty = $input['order_qty'];
+            // Order BOM create
+            $orderBOMCosting = collect($stlBomCosting)->map(function ($q) use (
+                $orderId, $order_qty
+            ) {
+                $bomNCosting = collect($q)->toArray();
+                $bomNCosting["stl_bom_id"] = $bomNCosting["id"];
+                $extraPer = ($q->consumption * $bomNCosting['extra_percent'])??0;
+                if($extraPer > 0){
+                    $extraQty = ($extraPer/100)??0;
+                    $extra_qty = number_format((float)$extraQty, 4, '.', '');
+                }else{
+                    $extra_qty = 0;
+                }
+                $unit_consumption = number_format((float)$extra_qty + $bomNCosting['consumption'], 4, '.', '');
+                $bomNCosting['precost_req_qty'] = number_format((float)$unit_consumption * $order_qty, 4, '.', '');
+                $bomNCosting['garments_qty'] = $order_qty;
+                $bomNCosting["order_id"] = $orderId;
+                $bomNCosting["created_by"] = auth()->user()->id;
+                unset($bomNCosting["id"]);
+                return $bomNCosting;
+            });
+            OrderBomCostingBooking::insert($orderBOMCosting->toArray());
+            // style Special operation
+            $getStlSP = OperationCost::getStyleIdWiseSpOperationInfo(
+                $input["mr_style_stl_id"],
+                2
+            )->toArray();
+
+            // order Special operation create
+            $orderSP = collect($getStlSP)->map(function ($q) use (
+                $input,
+                $orderId
+            ) {
+                $sp = collect($q)->toArray();
+                $sp["mr_order_entry_order_id"] = $orderId;
+                unset($sp["style_op_id"]);
+                return $sp;
+            });
+            OrderOperationNCost::insert($orderSP->toArray());
+            // style other costing
+            $styleOtherCosting = BomOtherCosting::getStyleIdWiseStyleOtherCosting(
+                $input["mr_style_stl_id"]
+            );
+            // order other costing create
+            $ordOtherCosting = collect($styleOtherCosting)->toArray();
+            $ordOtherCosting["mr_order_entry_order_id"] = $orderId;
+            unset($ordOtherCosting["id"]);
+            OrderBomOtherCosting::insert($ordOtherCosting);
+            // check/update/style product type
+            if(isset($request->new_prd_type_id) && isset($request->new_gmt_id)){
+                // update style
+                Style::where("stl_id", $request->mr_style_stl_id)->update([
+                    "stl_type" => "Bulk",
+                    "prd_type_id" => $request->new_prd_type_id,
+                    "gmt_id" => $request->new_gmt_id,
+                ]);
+                // update reservation
+                $resUp = Reservation::findOrFail($input["res_id"]);
+                $resUp->update(['prd_type_id'=>$request->new_prd_type_id]);
+                // update oracle style
+                if(config('app.env') != 'local'){
+                    $this->styleService->styleOrcStore($request->mr_style_stl_id);
+                }
+            }else{
+                Style::where("stl_id", $request->mr_style_stl_id)->update([
+                    "stl_type" => "Bulk",
+                ]);
+            }
+            // order oracle store
+            if(config('app.env') != 'local'){
+                $this->orderOrcStore($request->mr_style_stl_id, $orderId);
+            }
+            if (isset($input['order_type']) && $input['order_type'] == '2') {
+                $mr_order_size_qty =[];
+                if(isset($input['size_qty'])){
+                    foreach ($input['size_qty'] as $sKey => $sValue) {
+                        if (!isset($sValue) || $sValue == '0') {
+                            continue;
+                        }
+                        $mr_order_size_qty[]=[
+                            'order_id' => $orderId,
+                            'mr_product_size_id' => $sKey,
+                            'quantity' => $sValue,
+                        ];
+                    }
+                }
+                
+                if(!empty($mr_order_size_qty)){
+                    DB::table('mr_order_size_qty')->insert($mr_order_size_qty);
+                }
+                if(!empty($input['sales_contract'])){
+                    $sales_contact_amend = DB::table('cm_sales_contract_amend')->where('cm_sales_contract_id',$input['sales_contract'])->orderByDesc('amend_no')->first();
+
+                    if($sales_contact_amend)
+                    {
+                        // $contract_qty = $sales_contact_amend->contract_qty + $input['order_qty'];
+                        // DB::table('cm_sales_contract_amend')->where('id',$sales_contact_amend->id)->update(['contract_qty'=>$contract_qty]);
+                        DB::table('cm_sales_contract_order')->insert([
+                            'cm_sales_contract_id'=>$input['sales_contract'],
+                            'mr_order_entry_order_id' => $orderId,
+                            'order_qty' => $input['order_qty'],
+                            'stl_no' => $style->stl_no,
+                            'order_no' => $order->order_code,
+                            'order_fob' => 0,
+                            'additional_cost' =>0,
+                            'contract_fob' => 0,
+                            'contract_value' => 0,
+                            'cm_sales_contract_amend_id' => $sales_contact_amend->id,
+                            'destination' => '',
+                            'stl_id' => $input['mr_style_stl_id'],
+                            'fabric_article_id' => '',
+                            'fabric_art_name' => '',
+                            'fabric_supplier_id' => '',
+                            'fabric_supplier' => '',
+                            'order_exfactory_date' => '',
+                            'po_info' => '',
+                            'stl_garment_description' => '',
+                            'order_type'=> 2,
+                        ]);
+
+                        // dd($sales_contact_amend,DB::table('cm_sales_contract_amend')->where('id',$sales_contact_amend->id)->first());
+                    }
+
+                }
+            }
+            $this->logFileWrite("Order Data Saved", $orderId);
+            
+            DB::commit();
+            $data['message'] = "Order Entry Successfully.";
+            $data['type'] = 'success';
+            if ($input['order_type'] == '2') {
+                $data['url'] = url("/merch/order-tracking/create?order_id=$orderId&type=sample");
+            }else{
+                $data['url'] = url("/merch/orders?view=$orderId");
+            }
+            return response()->json($data);
+        } catch (\Exception $e) {
+            DB::rollback();
+            $bug = $e->getMessage();
+            $data["type"] = "error";
+            $data["message"] = $bug;
+            return response()->json($data);
+        }
+    }
+
+    /**
+     * Display the specified resource.
+     *
+     * @param  int  $id
+     * @return \Illuminate\Http\Response
+     */
+    public function show(Request $request, $id)
+    {
+        try {
+            $view_type = $request->view_type;
+            $order = OrderEntry::orderInfoWithStyle($id);
+            $pagesize = "";
+
+            // bom and costing information;
+            $poBomNCosting = DB::table("mr_order_bom_costing_booking")
+                ->where("order_id", $id)
+                ->get();
+            $materialCategory = collect(item_category_by_id());
+            $catItem = collect(item_by_id());
+            $supplier = collect(supplier_by_id());
+            $article = collect(article_by_id());
+            $materialColor = collect(material_color_by_id());
+
+            if ($poBomNCosting != null) {
+                $poBomNCosting = $poBomNCosting->map(function ($item) use (
+                    $materialCategory,
+                    $catItem,
+                    $supplier,
+                    $article,
+                    $materialColor
+                ) {
+                    $q = collect($item)->toArray();
+                    $q["mcat_id"] =
+                        $materialCategory[$q["mr_material_category_mcat_id"]]
+                        ->mcat_id ?? "0";
+                    $q["mcat_name"] =
+                        $materialCategory[$q["mr_material_category_mcat_id"]]
+                        ->mcat_name ?? "";
+
+                    $q["item_name"] =
+                        $catItem[$q["mr_cat_item_id"]]->item_name ?? "";
+                    $q["item_code"] =
+                        $catItem[$q["mr_cat_item_id"]]->item_code ?? "";
+                    $q["dependent_on"] =
+                        $catItem[$q["mr_cat_item_id"]]->dependent_on ?? "";
+                    $q["mr_material_sub_cat_id"] =
+                        $catItem[$q["mr_cat_item_id"]]
+                        ->mr_material_sub_cat_id ?? "";
+                    $q["description"] =
+                        $catItem[$q["mr_cat_item_id"]]->description ?? "";
+                    $q["tab_index"] =
+                        $catItem[$q["mr_cat_item_id"]]->tab_index ?? "";
+
+                    $q["sup_id"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->sup_id ?? "";
+                    $q["cnt_id"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->cnt_id ?? "";
+                    $q["sup_name"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->sup_name ?? "";
+                    $q["sup_address"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->sup_address ?? "";
+                    $q["sup_type"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->sup_type ?? "";
+                    $q["status"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->status ?? "";
+                    $q["unit_id"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->unit_id ?? "";
+
+                    $q["art_name"] =
+                        $article[$q["mr_article_id"]]->art_name ?? "";
+                    $q["composition"] =
+                        $article[$q["mr_article_id"]]->composition ?? "";
+                    $q["construction"] =
+                        $article[$q["mr_article_id"]]->construction ?? "";
+
+                    $q["clr_name"] =
+                        $materialColor[$q["clr_id"]]->clr_name ?? "";
+                    $q["clr_code"] =
+                        $materialColor[$q["clr_id"]]->clr_code ?? "";
+                    $q["clr_description"] =
+                        $materialColor[$q["clr_id"]]->clr_description ?? "";
+
+                    return $q;
+                });
+            }
+            $orderBomCost = collect($poBomNCosting)->groupBy("mcat_name", true);
+
+            $poCatMcatFabs = $poBomNCosting->where(
+                "mr_material_category_mcat_id",
+                1
+            );
+            $poCatMcatSwings = $poBomNCosting->where(
+                "mr_material_category_mcat_id",
+                2
+            );
+            $poCatMcatFinishing = $poBomNCosting->where(
+                "mr_material_category_mcat_id",
+                3
+            );
+
+            $special_operations = DB::table("mr_order_operation_n_cost AS oc")
+                ->leftJoin(
+                    "mr_operation AS o",
+                    "oc.mr_operation_opr_id",
+                    "=",
+                    "o.opr_id"
+                )
+                ->where("oc.mr_order_entry_order_id", $id)
+                ->where("oc.opr_type", 2)
+                ->get();
+
+            $other_cost = DB::table("mr_order_bom_other_costing")
+                ->where("mr_order_entry_order_id", $id)
+                ->first();
+            $styleImages = DB::table("mr_style_image")
+                ->where("mr_stl_id", $order->mr_style_stl_id)
+                ->get();
+            if ($view_type == "search" || $view_type == "view") {
+                return view(
+                    "merch.order.order_profile_search",
+                    compact(
+                        "order",
+                        "pagesize",
+                        "poCatMcatFabs",
+                        "poCatMcatSwings",
+                        "poCatMcatFinishing",
+                        "special_operations",
+                        "other_cost",
+                        "styleImages",
+                        "orderBomCost"
+                    )
+                );
+            } else {
+                return view(
+                    "merch.order.show",
+                    compact(
+                        "order",
+                        "pagesize",
+
+                        "poCatMcatFabs",
+                        "poCatMcatSwings",
+                        "poCatMcatFinishing",
+                        "special_operations",
+                        "other_cost"
+                    )
+                );
+            }
+        } catch (\Exception $e) {
+            $data["type"] = "error";
+            $data["message"] = $e->getMessage();
+            return "error";
+        }
+    }
+
+    /**
+     * Show the form for editing the specified resource.
+     *
+     * @param  int  $id
+     * @return \Illuminate\Http\Response
+     */
+    public function edit($id)
+    {
+        try {
+            $order = OrderEntry::orderInfoWithStyle($id);
+            $unitList = unit_by_id();
+            $unitList = collect($unitList)->pluck("hr_unit_name", "hr_unit_id");
+            $buyerList = buyer_by_id();
+            $seasonList = season_by_id();
+            $getRes = Reservation::getReservationIdWiseReservation(
+                $order->res_id
+            );
+            $getOrd = OrderEntry::getResIdWiseOrder($order->res_id);
+            $resQty =
+                ($getRes->res_quantity ?? 0) - $getOrd->sum + $order->order_qty;
+            $poQty = PurchaseOrder::getPoOrderSumQtyOrderIdWise($id);
+            $poQty = $poQty ?? 0;
+            $styleSizeGroup = DB::table('mr_stl_size_group as a')
+            ->leftJoin(
+                'mr_product_size as b',
+                'a.mr_product_size_group_id',
+                'b.mr_product_size_group_id'
+            )->where('a.mr_style_stl_id', $order->mr_style_stl_id)
+            ->select('b.*')->get();
+            $mr_order_size_qty = DB::table('mr_order_size_qty')->where('order_id', $id)->get()->keyBy('mr_product_size_id')->toArray();
+            collect($styleSizeGroup)->map(function ($q) use ($mr_order_size_qty) {
+                $q->quantity = $mr_order_size_qty[$q->id]->quantity ?? null;
+                $q->mr_order_size_qty_id = $mr_order_size_qty[$q->id]->id ?? null;
+                return $q;
+            });
+
+            return view("merch.order.edit",
+                compact(
+                    "order",
+                    "unitList",
+                    "buyerList",
+                    "poQty",
+                    "resQty",
+                    "seasonList",
+                    "unitList",
+                    "styleSizeGroup"
+                )
+            );
+        } catch (\Exception $e) {
+            return "error";
+        }
+    }
+
+    /**
+     * Update the specified resource in storage.
+     *
+     * @param  \Illuminate\Http\Request  $request
+     * @param  int  $id
+     * @return \Illuminate\Http\Response
+     */
+    public function update(Request $request, $id)
+    {
+        $input = $request->all();
+        $data["type"] = "error";
+        $yearMonth = explode("-", $input["ord_year_month"]);
+        $input["order_month"] = $yearMonth[1];
+        $input["order_year"] = $yearMonth[0];
+        // return $input;
+        // dd($input['product_no']);
+
+        $checkPcd = date('Y-m-25', strtotime('-1 month', strtotime($input['ord_year_month'].'-01')));
+        /*if($checkPcd > $input['pcd']){
+            $data['error_type'] = 'pcd';
+            $data['short_message'] = 'Your PCD date must be at least or above '.$checkPcd;
+            $data['message'] = 'Your PCD date must be at least or above '.$checkPcd.', based on the order month';
+            return response()->json($data);
+        }*/
+        // dd($data, $input);
+        DB::beginTransaction();
+        try {
+            // get order
+            $ordId = OrderEntry::where("order_id", $id)->first();
+            if ($ordId == null) {
+                $data["message"] = "Order Not Found!";
+            }
+            $order_qty_changed = false;
+            // update order
+
+            if ($ordId->order_qty != $request->order_qty) {
+                $order_qty_changed = true;
+            }
+            $old_qty = $ordId->order_qty;
+            $reservation = Reservation::where([
+                'hr_unit_id' => $input['hr_unit_id'],
+                'b_id' => $ordId->style->mr_buyer_b_id,
+                'res_month' => date("m", strtotime($input['order_year'] . '-' . $input['order_month'])),
+                'res_year' => $input['order_year'],
+                'prd_type_id' => $ordId->style->prd_type_id,
+            ])->first();
+
+            $ordId->update([
+                "order_month" => $input["order_month"],
+                "res_id" => $reservation->id,
+                "order_year" => $input["order_year"],
+                "order_ref_no" => $input["order_ref_no"],
+                "order_qty" => $input["order_qty"],
+                "order_delivery_date" => $input["order_delivery_date"],
+                "pcd" => $input["pcd"],
+                "unit_change_status" => $input["unit_change_status"],
+                "changed_unit_id" => $input["hr_unit_id"],
+                "order_type" => $input["order_type"],
+                "product_no" => $input["product_no"],
+                "updated_by" => auth()->user()->id,
+            ]);
+            // dd($ordId);
+            // dd($id);
+            $this->logFileWrite("Order Data Updated", $ordId->order_id);
+
+            if ($order_qty_changed = true) {
+                $order_bom_costings = DB::table('mr_order_bom_costing_booking')->where(['order_id' => $request->order_id])->get();
+                if (!$order_bom_costings->isEmpty()) {
+                    foreach ($order_bom_costings as $key => $costing) {
+                        $bookingStatus = $costing->booking_status;
+                        if($costing->booking_ref_id != null && $request->order_qty > $old_qty){
+                            $bookingStatus = 2;
+                        }
+                        DB::table("mr_order_bom_costing_booking")
+                            ->where("id", $costing->id)
+                            ->update([
+                                "garments_qty" => $request->order_qty,
+                                "precost_req_qty" => number_format(
+                                    (float) $costing->consumption *
+                                        $request->order_qty,
+                                    4,
+                                    ".",
+                                    ""
+                                ),
+                                "precost_value" => number_format(
+                                    (float) $costing->precost_unit_price *
+                                        ($costing->consumption *
+                                            $request->order_qty),
+                                    4,
+                                    ".",
+                                    ""
+                                ),
+                                'booking_status' => $bookingStatus
+                            ]);
+                    }
+
+                    /*if ($request->order_qty > $old_qty) {
+                        $mr_bookings = DB::table('mr_booking as mb')
+                            ->leftJoin('mr_booking_masters as mbm', 'mb.mr_booking_id', 'mbm.mr_booking_id')
+                            ->select('mb.id', 'mb.mr_booking_id')
+                            ->where([['mb.order_id', $ordId->order_id], ['mb.booking_type', 'order_costing'], ['mbm.category', 'Assort']])
+                            ->whereIn('mb.mr_order_bom_costing_booking_id', collect($order_bom_costings)->pluck('id')->all())
+                            ->get();
+
+                        if (!$mr_bookings->isEmpty()) {
+                            $mr_booking_ids = collect($mr_bookings)->pluck('mr_booking_id')->unique()->all();
+                            DB::table('mr_booking')->whereIn('mr_booking_id', $mr_booking_ids)->update(['booking_status' => 3]);
+                            DB::table('mr_booking_masters')->whereIn('mr_booking_id', $mr_booking_ids)->update(['booking_status' => 3]);
+                        }
+                    }*/
+                }
+            }
+            if ($ordId->unit_change_status == 1) {
+                $getProcess = OrderEntry::getProcess();
+                $getBuyer = buyer_by_id();
+                if (
+                    $getProcess != null &&
+                    count($getProcess->active_process) > 0
+                ) {
+                    $firstStage = $getProcess->active_process[0];
+                    // dd($firstStage);
+                    $approval = [
+                        "process_id" => $firstStage->id,
+                        "approval_name" => "order_unit",
+                        "description" => "Order Unit Change Approval",
+                        "subject_type" => "App\Models\Merch\OrderEntry",
+                        "subject_id" => $ordId->order_id,
+                        "causer_type" => "App\User",
+                        "position" => 1,
+                        "stage_status" => $firstStage->serial,
+                        "permission" => $firstStage->permission,
+                        "created_by" => auth()->user()->id,
+                        "created_at" => date("Y-m-d H:i:s"),
+                    ];
+                    $mail_notification_data = $approval;
+
+                    $mail_notification_data["notifiable_type"] = "order_unit";
+                    $mail_notification_data["order_code"] = $ordId->order_code;
+                    $mail_notification_data["from_unit"] =
+                        $ordId->unit->hr_unit_name;
+                    $mail_notification_data["to_unit"] =
+                        $ordId->changed_unit->hr_unit_name;
+                    $mail_notification_data["buyer"] = isset(
+                        $getBuyer[$ordId->style->mr_buyer_b_id]
+                    )
+                        ? $getBuyer[$ordId->style->mr_buyer_b_id]->b_name
+                        : "";
+                    $notified_users = [];
+
+                    $users = User::permission($firstStage->permission)->get();
+                    if (!$users->isEmpty()) {
+                        foreach ($users as $user) {
+                            $buyer_permissions = explode(
+                                ",",
+                                $user->buyer_permissions
+                            );
+                            if (
+                                in_array(
+                                    $ordId->mr_buyer_b_id,
+                                    $buyer_permissions
+                                )
+                            ) {
+                                array_push($notified_users, $user->id);
+                                $mail_notification_data["btn_link"] = url(
+                                    "verify-order-unit-change-approval-url?email=" .
+                                        $user->email .
+                                        "&&_token=" .
+                                        base64_encode("order_unit")
+                                );
+                                $user->notify(
+                                    (new OrderUnitApprovalNotification(
+                                        $mail_notification_data
+                                    ))->delay(now()->addSeconds(2))
+                                );
+                            }
+                        }
+                    }
+                    $approval["notified_id"] = implode(",", $notified_users);
+                    MrCommonApproval::insertOrIgnore($approval);
+
+                    $planner_mail_data = [
+                        "mail_subject" =>
+                        "Buyer " .
+                            $mail_notification_data["buyer"] .
+                            " Order Unit Change Approval Notification - " .
+                            $mail_notification_data["order_code"],
+                        "mail_body" =>
+                        'This is to inform you that Order No. <b>"' .
+                            $mail_notification_data["order_code"] .
+                            '"</b> of the buyer
+                    <b>' .
+                            $mail_notification_data["buyer"] .
+                            "</b> requested to change the unit from <b>" .
+                            $mail_notification_data["from_unit"] .
+                            '</b> to
+                    <b>' .
+                            $mail_notification_data["to_unit"] .
+                            "</b>.",
+                    ];
+
+                    $planning_users = User::whereIn("email", [
+                        "noor.plan@aql-bd.com",
+                        "sium@cuttingedgebd.com",
+                    ])->get();
+                    // $planning_users = User::whereIn('email',['mohammadarman.iiuc.cse@gmail.com','arman.ctgbd1394@gmail.com'])->get();
+                    foreach ($planning_users as $user) {
+                        $user->notify(
+                            (new PlannerNotification(
+                                $planner_mail_data
+                            ))->delay(now()->addSeconds(2))
+                        );
+                    }
+                    $data["type"] = "success";
+                    $data["message"] =
+                        "Order Unit Change Request Send for Approval.";
+                    Cache::forget("typewise_approval_count");
+                } else {
+                    // $reservation = Reservation::where([
+                    //     'hr_unit_id' => $input['hr_unit_id'],
+                    //     'b_id' => $ordId->style->mr_buyer_b_id,
+                    //     'res_month' => date("m", strtotime($input['order_year'] . '-' . $input['order_month'])),
+                    //     'res_year' => $input['order_year'],
+                    //     'prd_type_id' => $ordId->style->prd_type_id,
+                    // ])->first();
+                    $ordId->update([
+                        "unit_change_status" => 2,
+                        "unit_id" => $input["hr_unit_id"],
+                        "changed_unit_id" => null,
+                    ]);
+                    $data["type"] = "success";
+                    $data["message"] = "Order Unit Changeed successfully";
+                }
+            } else {
+                $data["message"] = "Order Updated Successfully!";
+            }
+            // $data['message'] = "Order Updated Successfully!";
+
+            $data["url"] = url()->previous();
+
+            if(config('app.env') != 'local'){
+                $this->orderOrcStore($ordId->mr_style_stl_id, $ordId->order_id);
+            }
+            if (isset($input['order_type']) && $input['order_type'] == '2') {
+                $mr_order_size_qty_ids = DB::table('mr_order_size_qty')->where('order_id', $ordId->order_id)->pluck('id');
+                $new_mr_order_size_qty_ids = [];
+                foreach ($input['size_qty'] as $sKey => $sValue) {
+                    if (!isset($sValue) || $sValue == '0') {
+                        continue;
+                    }
+                    $MrOrderSizeQty = MrOrderSizeQty::updateOrCreate(
+                            ['mr_product_size_id' => $sKey, 'order_id' => $ordId->order_id],
+                            [
+                                'mr_product_size_id' => $sKey,
+                                'quantity' => $sValue,
+                            ]
+                        );
+                    $new_mr_order_size_qty_ids[] = $MrOrderSizeQty->id;
+                }
+                $removed_mr_order_size_qty_ids = array_diff($mr_order_size_qty_ids->toArray(), $new_mr_order_size_qty_ids);
+                DB::table('mr_order_size_qty')->whereIn('id', $removed_mr_order_size_qty_ids)->delete();
+            }else{
+                DB::table('mr_order_size_qty')->where('order_id', $ordId->order_id)->delete();
+            }
+            DB::commit();
+            $data["type"] = "success";
+            return response()->json($data);
+        } catch (\Exception $e) {
+            DB::rollback();
+            $bug = $e->getMessage();
+            $data["message"] = $bug;
+            return response()->json($data);
+        }
+    }
+
+    /**
+     * Remove the specified resource from storage.
+     *
+     * @param  int  $id
+     * @return \Illuminate\Http\Response
+     */
+    public function destroy($id)
+    {
+        //
+    }
+
+    public function list()
+    {
+        $team = [];
+        $getBuyer = buyer_by_id();
+        $getUnit = unit_by_id();
+        $getSeason = season_by_id();
+        $getBrand = brand_by_id();
+        $getProduct = product_type_by_id();
+        // return $getUnit;
+        $edit_order = auth()->user()->can("Edit Order");
+        $order_to_po = auth()->user()->can("Order to PO");
+        $bom_generate = auth()->user()->can("BOM Generate");
+        $order_view = auth()->user()->can("Order View");
+        $costing_view = auth()->user()->can("Costing View");
+        $order_copy = auth()->user()->can("Order Copy");
+        $unlock_order = auth()->user()->can("Unlock Order");
+        $order_quick_view = auth()->user()->can("Order Quick View");
+        $order_costing = auth()->user()->can("Order Costing");
+        $place_to_po = auth()->user()->can("Place To PO");
+        $order_bom_view = auth()->user()->can("Order BOM View");
+        $po_list = auth()->user()->can("PO List");
+        $booking_report = auth()->user()->can("Booking Report");
+        $getBooking = DB::table('mr_booking')
+            ->select('order_id')
+            ->get()
+            ->keyBy('order_id');
+
+        $data = OrderEntry::getOrderListDelieryWithStyleResIdWise();
+        /*$data = DB::table('mr_order_entry as o')
+            ->select('o.*', 's.mr_brand_br_id', 's.stl_no', 's.mr_season_se_id', 's.stl_year', 's.prd_type_id')
+            ->leftJoin('mr_style as s', 'o.mr_style_stl_id', 's.stl_id')
+            ->whereIn('o.mr_buyer_b_id', auth()->user()->buyer_permissions())
+            ->orderBy('o.order_delivery_date', 'DESC')
+            ->get();*/
+        $orderPoQty = PurchaseOrder::orderWisePoQty();
+
+        $orderIds = collect($data)->pluck("order_id");
+        $orderFOB = DB::table("mr_order_bom_other_costing")
+            //->whereIn('mr_order_entry_order_id', $orderIds)
+            ->pluck("agent_fob", "mr_order_entry_order_id");
+        return DataTables::of($data)
+            ->addIndexColumn()
+            // ->addColumn('costing_status_color', ' ')
+            // ->addColumn('status_color', ' ')
+            ->addColumn("order_code", function ($data) {
+                return '<a class="add-new" id="order-view-click-' .
+                    $data->order_id .
+                    '" data-orderid="' .
+                    $data->order_id .
+                    '" data-type="Order View" data-toggle="tooltip" data-placement="top" title="" data-original-title="Order View">' .
+                    $data->order_code .
+                    "</a>";
+            })
+            ->addColumn("b_name", function ($data) use ($getBuyer) {
+                return $getBuyer[$data->mr_buyer_b_id]->b_shortname ?? "";
+            })
+            ->addColumn("hr_unit_name", function ($data) use ($getUnit) {
+                return $getUnit[$data->unit_id]["hr_unit_short_name"] ?? "";
+            })
+            ->editColumn("br_name", function ($data) use ($getBrand) {
+                return $getBrand[$data->style->mr_brand_br_id]->br_name ?? "";
+            })
+            ->addColumn("se_name", function ($data) use ($getSeason) {
+                $seName =
+                    $getSeason[$data->mr_season_se_id]->se_name ?? "";
+                return $seName .
+                    "-" .
+                    date("y", strtotime($data->style->stl_year . "-01-01")) ??
+                    "";
+            })
+            ->addColumn("prd_type_name", function ($data)use($getProduct) {
+                return $getProduct[$data->style->prd_type_id]->prd_type_name??'';
+            })
+            ->addColumn("stl_no", function ($data) {
+                // return Str::limit($data->style->stl_no ?? '', 50 , ' ...');
+                return $data->style->stl_no ?? "";
+            })
+            ->addColumn("po_status", function ($data) use ($orderPoQty) {
+                $totalPoQty = $orderPoQty[$data->order_id] ?? 0;
+
+                if ($totalPoQty == 0) {
+                    return '<a data-toggle="tooltip" data-placement="top" title="" data-original-title="PO Not Entry"><i class="las la-exclamation-triangle text-yellow f-25"></i></a>';
+                } elseif ($totalPoQty != $data->order_qty) {
+                    return '<a data-toggle="tooltip" data-placement="top" title="" data-original-title="Order & PO Qty Mismatched, PO won\'t be transferred to planning!"><i class="lar la-times-circle text-red f-25"></i></a>';
+                } else {
+                    return '<a data-toggle="tooltip" data-placement="top" title="" data-original-title="PO Completed"><i class="las la-check-circle text-green f-25"></i></a>';
+                }
+            })
+            ->addColumn("order_type_name", function ($data) {
+
+                if ($data->order_type == 1) {
+                    return 'Bulk';
+                } elseif ($data->order_type == 2) {
+                    return 'Sample';
+                } elseif ($data->order_type == 3) {
+                    return 'Combine';
+                } elseif ($data->order_type == 4) {
+                    return 'Chemical';
+                } elseif ($data->order_type == 5) {
+                    return 'SMS';
+                }
+            })
+            ->editColumn('ord_year_month', function($data){
+                $monthName = date('M', mktime(0, 0, 0, $data->order_month, 10));
+                return $monthName.' '.substr($data->order_year, -2);
+            })
+            ->editColumn("order_delivery_date", function ($data) {
+                return date('Y-m-d', strtotime($data->order_delivery_date));
+                // return custom_short_date_format($data->order_delivery_date);
+            })
+            ->editColumn("fob", function ($data) use ($orderFOB) {
+                return $orderFOB[$data->order_id] ?? 0;
+            })
+            ->editColumn("costing_status", function ($data) {
+                $costingStatus = "pending";
+                $backgroundColor = "";
+                if ($data->bom_status == 1 && $data->costing_status == 2) {
+                    $costingStatus =
+                        '<i class="las la-recycle text-yellow f-25"></i>';
+                    $msg = "Costing On Process";
+                } elseif (
+                    $data->bom_status == 1 &&
+                    $data->costing_status == 1
+                ) {
+                    $costingStatus =
+                        '<i class="las la-check-circle text-green f-25"></i>';
+                    $msg = "Costing Approved";
+                } elseif (
+                    $data->bom_status == 1 &&
+                    $data->costing_status == 3
+                ) {
+                    $costingStatus =
+                        '<i class="lar la-times-circle text-red f-25"></i>';
+                    $msg = "Costing Rejected";
+                } else {
+                    $costingStatus =
+                        '<i class="las la-exclamation-triangle text-yellow f-25"></i>';
+                    $msg = "Costing Incomplete";
+                }
+                return $html =
+                    '<a data-toggle="tooltip" data-placement="top" title="" data-original-title="' .
+                    $msg .
+                    '" href="javascript::void(0);" style="color:white !important" onClick="showApprovalHistory(' .
+                    $data->order_id .
+                    ',1)">' .
+                    $costingStatus .
+                    "</a>";
+            })
+            /*->editColumn("status", function ($data) {
+                if ($data->unit_change_status == 1) {
+                    $changeStatus =
+                        '<i class="las la-recycle text-yellow f-25"></i>';
+                    $msg = "Unit Change On Process";
+                } elseif ($data->unit_change_status == 2) {
+                    $changeStatus =
+                        '<i class="las la-check-circle text-green f-25"></i>';
+                    $msg = "Unit Change Approved";
+                } elseif ($data->unit_change_status == 3) {
+                    $changeStatus =
+                        '<i class="lar la-times-circle text-red f-25"></i>';
+                    $msg = "Unit Change Rejected";
+                } else {
+                    $changeStatus =
+                        '<i class="las la-minus text-black f-25"></i>';
+                    $msg = "No Unit Change";
+                }
+
+                return $html =
+                    '<a data-toggle="tooltip" data-placement="top" title="" data-original-title="' .
+                    $msg .
+                    '" href="javascript::void(0);" style="color:white !important" onClick="showApprovalHistory(' .
+                    $data->order_id .
+                    ',2)">' .
+                    $changeStatus .
+                    "</a>";
+            })*/
+
+            ->addColumn("action", function ($data) use (
+                $orderPoQty,
+                $edit_order,
+                $order_to_po,
+                $bom_generate,
+                $order_view,
+                $costing_view,
+                $order_copy,
+                $unlock_order,
+                $order_quick_view,
+                $order_costing,
+                $place_to_po,
+                $order_bom_view,
+                $po_list,
+                $booking_report
+            ) {
+                $totalPoQty = $orderPoQty[$data->order_id] ?? 0;
+                $return = "<center>
+                             <div class=\"btn-group\">
+                            <a type=\"button\" class=\" dropdown-toggle\" data-toggle=\"dropdown\" aria-haspopup=\"true\" aria-expanded=\"false\" title=\"Action\">
+                            <i class=\"las la-cog icon-action action-icon-group\"></i>
+                            </a><div class=\"dropdown-menu text-center\">";
+                if (($data->unit_change_status != 1) && $edit_order) {
+
+                    $return .= "<a href='#' class=\"dropdown-item btn-dropdown-icon btn btn-sm btn-secondary add-new\"
+                        data-type=\"Order Edit\"
+                        data-toggle=\"tooltip\"
+                        title=\"Order Edit\"
+                        data-orderid=\"$data->order_id\">
+                        <center>
+                        <i class=\"las ace-icon fa fa-pencil icon-color-edit \"></i>
+                        </center>
+                    </a>";
+                }
+
+                $bomClass =
+                    $data->bom_status == 1 ? "btn-primary" : "btn-warning";
+                $costingStyle =
+                    $data->costing_status == 1
+                    ? "color: #0ed3fe;"
+                    : "color: #fda363;";
+
+                if ($order_costing) {
+                    $return .=
+                        '<a href="' .
+                        url("merch/order-costing/" . $data->order_id) .
+                        '"
+                class="dropdown-item btn btn-sm btn-dropdown-icon" data-toggle="tooltip"
+                title="Order Details Costing">
+                <i style="' .
+                        $costingStyle .
+                        '"  class="las la-dollar-sign icon-action"></i>
+
+                </a>';
+                }
+
+                if (($data->bom_status == 1) && ($data->costing_status == 1) && $order_to_po) {
+                    $return .=
+                        "<a href='" .
+                        url("merch/po-order?order_id=$data->order_id") .
+                        "'
+                               class=\"dropdown-item btn btn-sm btn-dropdown-icon btn-secondary '.$bomClass.'\"
+                               data-toggle=\"tooltip\"
+                               title=\"Order to PO\">
+                              <center>
+                              <i class=\"las la-shopping-cart icon-color-orderTOpo\"></i>
+                              </center>
+                              </a>";
+                }
+
+                if ($bom_generate) {
+                    $return .=
+                        '<a href="' .
+                        url("merch/order/orderSingleview/" . $data->order_id) .
+                        '"
+                    class="dropdown-item btn btn-sm btn-dropdown-icon" data-toggle="tooltip"
+                    title="BOM Generate">
+                    <i class="las la-file-invoice icon-action"></i>
+
+                    </a>';
+                }
+                if ($order_view) {
+                    $return .=
+                        '<a href="' .
+                        url(
+                            "merch/orders/" .
+                                $data->order_id .
+                                "?view_type=view"
+                        ) .
+                        '"class="dropdown-item btn btn-sm btn-dropdown-icon" data-toggle="tooltip"
+                    title="View Order">
+                    <i class="las la-eye icon-action"></i></a>';
+                }
+                if ($costing_view) {
+                    $return .=
+                        '<a href="' .
+                        url(
+                            "merch/orders/costingView/" .
+                                $data->order_id .
+                                "/view"
+                        ) .
+                        '"class="dropdown-item btn btn-sm btn-dropdown-icon" data-toggle="tooltip"
+                    title="Costing View">
+                    <i class="las la-eye icon-action"></i></a>';
+                }
+                if ((auth()->user()->hasRole("Super Admin")) && ($order_copy)) {
+                    $return .= "<a class=\"dropdown-item btn btn-sm btn-dropdown-icon text-white\" data-toggle=\"tooltip\" title=\"Order Copy\" href='order_copy_search?order_no=$data->order_id'>
+                    <center>
+                    <i class=\"ace-icon fa fa-copy bigger-120 icon-color-edit\"></i>
+                    </center>
+                      </a>";
+                }
+                /*if (($totalPoQty == 0) && ($data->costing_status == 1) && ($unlock_order)) {
+                    $return .= "<a class=\"dropdown-item btn btn-sm btn-dropdown-icon text-white\" data-toggle=\"tooltip\" title=\"Unlock Order\" onClick='showUnlockOrderModal($data->order_id)'>
+                    <center>
+                    <i class=\"ace-icon fa fa-unlock bigger-120 icon-color-edit\"></i>
+                    </center>
+                      </a>";
+                }*/
+                $return .= "</div>";
+                $return .= "</div> </center>";
+                return $return;
+            })
+            ->addColumn("hidden_action", function ($data) use (
+                $orderPoQty,
+                $edit_order,
+                $order_to_po,
+                $bom_generate,
+                $order_view,
+                $costing_view,
+                $order_copy,
+                $unlock_order,
+                $order_quick_view,
+                $order_costing,
+                $place_to_po,
+                $order_bom_view,
+                $po_list,
+                $booking_report,
+                $getBooking
+            ) {
+                $return = '';
+                $totalPoQty = $orderPoQty[$data->order_id] ?? 0;
+                if ($order_quick_view) {
+                    $return .=
+                        '<a class="add-new dropdown-item btn btn-md iq-header popover-text" data-type="Order View" id="order-view-' .
+                        $data->order_id .
+                        '" data-orderid="' .
+                        $data->order_id .
+                        '" data-ordercode="'.$data->order_code.'" ><i class="las la-fighter-jet icon-action"></i> Order Quick View</a>';
+                }
+                $editClass = "disabled-color";
+                $editDisble = "disabled";
+                if ($data->unit_change_status != 1) {
+                    $editClass = "";
+                    $editDisble = "";
+                }
+                if ($edit_order) {
+                    $return .=
+                        '<a href="#" data-type="Order Edit" data-orderid="' .
+                        $data->order_id .
+                        '" data-ordercode="'.$data->order_code.'" class="dropdown-item btn btn-md iq-header popover-text add-new ' .
+                        $editClass .
+                        '"' .
+                        $editDisble .
+                        '><i class="ace-icon fa fa-pencil icon-color-edit bigger-120"></i>  Order Edit</a>';
+                }
+                if ($order_costing) {
+                    $return .=
+                        '<a href="' .
+                        url("merch/order-costing/$data->order_id") .
+                        '" data-ordercode="'.$data->order_code.'" class="dropdown-item btn btn-md iq-header popover-text"><i class="las la-dollar-sign icon-action"></i> Order Costing</a>';
+                }
+                $poClass = "disabled-color";
+                $poDisble = "disabled";
+                if ($data->bom_status == 1 && $data->costing_status == 1) {
+                    $poClass = "";
+                    $poDisble = "";
+                }
+
+                if ($place_to_po) {
+                    $return .=
+                        '<a href="' .
+                        url("merch/po-order?order_id=$data->order_id") .
+                        '" data-ordercode="'.$data->order_code.'" class="dropdown-item btn btn-md iq-header popover-text ' .
+                        $poClass .
+                        '"' .
+                        $poDisble .
+                        '><i class="ace-icon fa fa-cart-plus icon-color-edit bigger-120"></i>  Place To PO</a>';
+                }
+                if ($order_bom_view) {
+                    $return .=
+                        '<a href="' .
+                        url("merch/order/orderSingleview/$data->order_id") .
+                        '" data-ordercode="'.$data->order_code.'" class="dropdown-item btn btn-md iq-header popover-text"><i class="las la-file-invoice icon-action"></i> Order BOM View</a>';
+                }
+                if ($order_view) {
+                    $return .=
+                        '<a href="' .
+                        url("merch/orders/$data->order_id?view_type=view") .
+                        '" class="dropdown-item btn btn-md iq-header popover-text"><i class="las la-eye icon-action"></i> Order View</a>';
+                }
+                if ($costing_view) {
+                    $return .=
+                        '<a href="' .
+                        url("merch/orders/costingView/$data->order_id/view") .
+                        '" class="dropdown-item btn btn-md iq-header popover-text"><i class="las la-eye icon-action"></i> Order Costing View</a>';
+                }
+                $poliClass = "";
+                $poliDisble = "";
+                if ($totalPoQty == 0) {
+                    $poliClass = "disabled-color";
+                    $poliDisble = "disabled";
+                }
+                if ($po_list) {
+                    $return .=
+                        '<a href="#" data-type="PO List" data-orderid="' .
+                        $data->order_id .
+                        '" data-ordercode="'.$data->order_code.'" class="dropdown-item btn btn-md iq-header popover-text add-new ' .
+                        $poliClass .
+                        '"' .
+                        $poliDisble .
+                        '><i class="ace-icon fa fa-list icon-color-edit bigger-120"></i>  PO List</a>';
+                }
+                if ($booking_report) {
+                    $return .=
+                        '<a href="#" data-type="Booking Report" data-orderid="' .
+                        $data->order_id .
+                        '" data-ordercode="'.$data->order_code.'" class="dropdown-item btn btn-md iq-header popover-text add-new"><i class="ace-icon las la-file-invoice icon-color-edit bigger-120"></i>  Booking Report</a>';
+                }
+                $unlClass = "disabled-color";
+                $unlDisble = "disabled";
+                if ($totalPoQty == 0 && $data->costing_status == 1 && !isset($getBooking[$data->order_id])) {
+                    $unlClass = "";
+                    $unlDisble = "";
+                }
+                if ($unlock_order) {
+                    $return .=
+                        '<a class="dropdown-item btn btn-md popover-text ' .
+                        $unlClass .
+                        '"' .
+                        $unlDisble .
+                        ' onClick="showUnlockOrderModal(' .
+                        $data->order_id .
+                        ')"><i class="ace-icon fa fa-lock icon-color-edit bigger-120"></i> Order Unlock</a>';
+                }
+                return $return;
+            })
+
+            ->rawColumns([
+                "order_code",
+                "po_status",
+                "hr_unit_name",
+                "b_name",
+                "se_name",
+                "prd_type_name",
+                "stl_no",
+                "order_qty",
+                "ord_year_month",
+                "order_delivery_date",
+                "fob",
+                "costing_status",
+                "pcd",
+                "action",
+                "hidden_action",
+                "order_type_name",
+            ])
+            ->make(true);
+    }
+
+    public function approvalHistory(int $order_id, int $type)
+    {
+        $type = $type == 1 ? "order_costing" : "order_unit";
+        $approval_history = OrderEntry::approvalHistory($order_id, $type);
+        $data["approval_history"] = collect($approval_history)->map(function (
+            $q
+        ) {
+            $q->notified_users = "";
+            if (!empty($q->notified_id) && $q->status == 0) {
+                $notified_users = explode(",", $q->notified_id);
+                $users = User::whereIn("id", $notified_users)->get();
+                $users = collect($users)
+                    ->pluck("name")
+                    ->all();
+                $q->notified_users = implode(", ", $users);
+            }
+
+            return $q;
+        });
+        return view("merch/orders/approval_history", $data)->render();
+    }
+    public function unitChangeHistory(int $order_id)
+    {
+        $approval_history = OrderEntry::approvalHistory(
+            $order_id,
+            "order_unit"
+        );
+        $data["approval_history"] = collect($approval_history)->map(function (
+            $q
+        ) {
+            $q->notified_users = "";
+            if (!empty($q->notified_id) && $q->status == 0) {
+                $notified_users = explode(",", $q->notified_id);
+                $users = User::whereIn("id", $notified_users)->get();
+                $users = collect($users)
+                    ->pluck("name")
+                    ->all();
+                $q->notified_users = implode(", ", $users);
+            }
+
+            return $q;
+        });
+        return view("merch/orders/approval_history", $data)->render();
+    }
+
+    public function monthReservatiionCheck(Request $request)
+    {
+        //   $style_info = Style::getStyleIdWiseStyleInfo($request->stl_id, ['stl_id', 'stl_no', 'prd_type_id', 'mr_season_se_id', 'stl_year', 'mr_brand_br_id', 'mr_buyer_b_id', 'unit_id', 'stl_product_name']);
+        $style_info = Style::getStyleIdWiseStyleInfo($request->stl_id, [
+            "stl_id",
+            "stl_no",
+            "prd_type_id",
+            "mr_season_se_id",
+            "stl_year",
+            "mr_brand_br_id",
+            "mr_buyer_b_id",
+            "stl_product_name",
+        ]);
+        $style_info->mnthyr = $request->mnthyr;
+        $style_info->unit_id = $request->unit;
+        // dd($style_info);
+        $style_info = (array) $style_info;
+        $reservation = $this->getReserData($style_info, $request);
+        /*$reservation = Reservation::getReservationForOrderEntry(
+            (array) $style_info
+        );*/
+        // dd($reservation );
+        if ($reservation != null) {
+            $order = OrderEntry::getResIdWiseOrder($reservation->id);
+            $orderQty = $order->sum ?? 0;
+            // dd($reservation->id);
+            $reservation->resbalance = $reservation->res_quantity - $orderQty;
+            // dd($reservation);
+        } else {
+            $reservation = (object) [];
+            $reservation->resbalance = null;
+        }
+
+        return response()->json($reservation);
+    }
+
+    public function getReserData($style_info, $request)
+    {
+        $reservation = Reservation::getReservationForOrderEntry($style_info);
+        if ($reservation == null && isset($request->prdType) && $request->prdType != '') {
+            $style_info['prd_type_id'] = $request->prdType;
+            $reservation = Reservation::getReservationForOrderEntry($style_info);
+        }
+        return $reservation;
+    }
+
+    # Order New Copy form
+    public function orderCopySearchForm(Request $request)
+    {
+        if (!empty($request->order_no)) {
+            $id = $request->order_no;
+            $order = OrderEntry::orderInfoWithStyle($request->order_no);
+            $reservation = Reservation::getReservationIdWiseReservation(
+                $order->res_id
+            );
+            $style = Style::getStyleIdWiseStyleInfo($order->mr_style_stl_id, [
+                "stl_id",
+                "stl_no",
+                "prd_type_id",
+                "mr_season_se_id",
+                "stl_year",
+                "mr_brand_br_id",
+                "mr_buyer_b_id",
+                "unit_id",
+                "stl_product_name",
+                "stl_smv",
+            ]);
+            $season = season_by_id();
+            $productType = product_type_by_id();
+            $brand = brand_by_id();
+            $list = unit_by_id();
+            $unitId = $list[$order->unit_id]["hr_unit_id"] ?? "";
+            $unitList = collect($list)
+                ->pluck("hr_unit_name", "hr_unit_id")
+                ->toArray();
+            $buyerList = buyer_by_id();
+            return view(
+                "merch/order/order_copy_form",
+                compact(
+                    "style",
+                    "season",
+                    "productType",
+                    "brand",
+                    "unitList",
+                    "buyerList",
+                    "reservation",
+                    "unitId",
+                    "order"
+                )
+            );
+        } else {
+            return view("merch.order.create");
+        }
+    }
+    # Order New copy data
+    public function orderCopy(Request $request)
+    {
+        $input = $request->all();
+        $data["type"] = "error";
+        $input["created_by"] = auth()->user()->id;
+        if (!isset($input["hr_unit_id"])) {
+            $input["hr_unit_id"] = $input["unit_id"];
+        } else {
+            $input["unit_id"] = $input["hr_unit_id"];
+        }
+        if (!isset($input["b_id"])) {
+            $input["b_id"] = $input["mr_buyer_b_id"];
+        } else {
+            $input["mr_buyer_b_id"] = $input["b_id"];
+        }
+        DB::beginTransaction();
+        try {
+            $resYearMonth = explode("-", $input["res_year_month"]);
+            $input["res_month"] = $resYearMonth[1];
+            $input["res_year"] = $resYearMonth[0];
+            $order = OrderEntry::getResIdWiseOrder($input["res_id"]);
+            $orderQty = $order->sum ?? 0;
+            $input["res_quantity"] = $input["res_quantity"] + $orderQty;
+            // check reservation exists
+            $getRes = Reservation::checkReservationExists($input);
+            if ($getRes == true) {
+                $up = Reservation::findOrFail($input["res_id"]);
+                $up->update($input);
+            } else {
+                // create reservation
+                $input["res_id"] = Reservation::create($input)->id;
+            }
+
+            // check & create order base on mr_style_stl_id
+            if (
+                $input["mr_style_stl_id"] == null &&
+                $input["mr_style_stl_id"] == ""
+            ) {
+                DB::rollback();
+                $data["message"] = "Style Not Found!";
+                return response()->json($data);
+            } else {
+                $styleSizeGroup = StyleSizeGroup::getSizeGroupIdStyleWise(
+                    $input["mr_style_stl_id"]
+                );
+                if (!$styleSizeGroup) {
+                    DB::rollback();
+                    $data["stl_size_group"] = "not found";
+                    $data["message"] = "Size Group Not Found!";
+                    return response()->json($data);
+                }
+            }
+            // check order qty > reservation qty
+            if ($input["order_qty"] > $input["res_quantity"]) {
+                DB::rollback();
+                $data["message"] =
+                    "Order quantity can't be larger then Reservation Quantity!";
+                return response()->json($data);
+            }
+            $ordYearMonth = explode("-", $input["order_year_month"]);
+            $input["order_month"] = $ordYearMonth[1];
+            $input["order_year"] = $ordYearMonth[0];
+            $input["bom_status"] = 0;
+            $input["costing_status"] = 0;
+            // order entry
+            $input["order_code"] = make_order_number(
+                $input,
+                $input["order_year"]
+            );
+
+            $checkOrder = OrderEntry::getCheckOrderExists($input);
+
+            if ($checkOrder == true) {
+                DB::rollback();
+                $data["message"] = "Order Already Exists";
+                return response()->json($data);
+            }
+
+            $orderId = OrderEntry::create($input)->order_id;
+
+            // Data copy from Order Bom
+            $orderBom = OrderBomCostingBooking::getOrderBomOrderIdWiseSelectItemIdName(
+                $request->order_no
+            );
+
+            // Order BOM create
+            $orderBOMCosting = collect($orderBom)->map(function ($q) use (
+                $orderId
+            ) {
+                $bomNCosting = collect($q)->toArray();
+                $bomNCosting["order_id"] = $orderId;
+                $bomNCosting["created_by"] = auth()->user()->id;
+                unset($bomNCosting["id"]);
+                return $bomNCosting;
+            });
+
+            //order Bom store
+            OrderBomCostingBooking::insert($orderBOMCosting->toArray());
+
+            // data copy from order operation and cost
+            $orderOperationNCost = OrderOperationNCost::getOrderIdWiseOperationNCost(
+                $request->order_no
+            )->toArray();
+
+            // order Special operation create
+            $orderSP = collect($orderOperationNCost)->map(function ($q) use (
+                $input,
+                $orderId
+            ) {
+                $sp = collect($q)->toArray();
+                $sp["mr_order_entry_order_id"] = $orderId;
+                unset($sp["order_op_id"]);
+                return $sp;
+            });
+            OrderOperationNCost::insert($orderSP->toArray());
+
+            // data copy from order bom and other costing
+            $orderBomOtherCosting = OrderBomOtherCosting::getOrderIdWiseOrderOtherCosting(
+                $request->order_no
+            );
+
+            // order other costing create
+            $ordOtherCosting = collect($orderBomOtherCosting)->toArray();
+            $ordOtherCosting["mr_order_entry_order_id"] = $orderId;
+            unset($ordOtherCosting["id"]);
+
+            OrderBomOtherCosting::insert($ordOtherCosting);
+
+            Style::where("stl_id", $request->mr_style_stl_id)->update([
+                // 'stl_type' => 'B',
+                "stl_type" => "Bulk",
+            ]);
+
+            $data["message"] = "Order Entry Successfully.";
+            $data["type"] = "success";
+            $data["url"] = url("/merch/orders?view=$orderId");
+            DB::commit();
+            return response()->json($data);
+        } catch (\Exception $e) {
+            DB::rollback();
+            $bug = $e->getMessage();
+            $data["message"] = $bug;
+            return response()->json($data);
+        }
+    }
+
+    public function sizeGroupAdd(Request $request)
+    {
+        DB::beginTransaction();
+        try {
+            DB::table("mr_stl_size_group")->updateOrInsert(
+                ["mr_style_stl_id" => $request->mr_style_stl_id],
+                [
+                    "mr_product_size_group_id" =>
+                    $request->mr_product_size_group_id,
+                ]
+            );
+
+            $data["message"] = "Size Group add Successfully.";
+            $data["type"] = "success";
+            DB::commit();
+            return response()->json($data);
+        } catch (\Exception $e) {
+            DB::rollback();
+            $bug = $e->getMessage();
+            $data["message"] = $bug;
+            $data["type"] = "error";
+            return response()->json($data);
+        }
+    }
+
+    public function checkReservtionForUnitChange(Request $request)
+    {
+        if ($request->ajax()) {
+            $product_type_id = Style::getStyleIdWiseStyleInfo(
+                $request->style_id,
+                ["prd_type_id"]
+            );
+            $reservation = Reservation::where([
+                "hr_unit_id" => $request->unit_id,
+                "b_id" => $request->buyer_id,
+                "prd_type_id" => $product_type_id->prd_type_id,
+                "res_month" => date(
+                    "m",
+                    strtotime($request->year . "-" . $request->month)
+                ),
+                "res_year" => $request->year,
+            ])->first();
+
+            // dd($reservation);
+            $data = [];
+            if (!empty($reservation)) {
+                // $changedQty = OrderEntry::getQuantityOfApprovalOrder($res_id); // quantiy of those order what is waitng for approval
+                $data["res_id"] = $reservation["id"];
+                // $getRes = Reservation::getReservationIdWiseReservation($res_id);
+                $getOrd = OrderEntry::getResIdWiseOrder($data["res_id"]);
+                $data["resQty"] =
+                    ($reservation->res_quantity ?? 0) - $getOrd->sum;
+                $data['resYarMonth'] = $reservation->res_year .'-'.$reservation->res_month;  
+            } else {
+                $data["resQty"] = 0;
+            }
+            return Response::json($data);
+        }
+    }
+
+    public function costingView($id, $view_type)
+    {
+        try {
+            $order = OrderEntry::orderInfoWithStyle($id);
+            $order->style->prd_type_name =
+                product_type_by_id()[(int) $order->style->prd_type_id]
+                ->prd_type_name ?? null;
+            $order->wash_name =
+                DB::table("mr_stl_wash_type as a")
+                ->leftjoin("mr_wash_type as b", "a.mr_wash_type_id", "b.id")
+                ->where("a.mr_style_stl_id", $order->style->stl_id)
+                ->select("b.wash_name")
+                ->get() ?? null;
+            $user_information = DB::table("users")
+                ->leftJoin(
+                    "hr_as_basic_info",
+                    "users.associate_id",
+                    "=",
+                    "hr_as_basic_info.associate_id"
+                )
+                ->leftJoin(
+                    "hr_designation",
+                    "hr_as_basic_info.as_designation_id",
+                    "=",
+                    "hr_designation.hr_designation_id"
+                )
+                ->leftJoin(
+                    "hr_department",
+                    "hr_as_basic_info.as_department_id",
+                    "=",
+                    "hr_department.hr_department_id"
+                )
+                ->select(
+                    "users.id as user_id",
+                    "users.name as name",
+                    "hr_designation.hr_designation_name as designation_name",
+                    "hr_department.hr_department_name as department_name"
+                )
+                ->get();
+            $order->prepared_by = $user_information
+                ->where("user_id", $order->created_by)
+                ->first();
+            if ($order->costing_status == 1) {
+                $approval_history = DB::table("mr_common_approval")
+                    ->where("approval_name", "order_costing")
+                    ->where("subject_id", $id)
+                    ->get();
+                if (count($approval_history) == 0) {
+                    if (isset($order->updated_by)) {
+                        $order->checked_by = $user_information
+                            ->where("user_id", $order->updated_by)
+                            ->first();
+                        $order->approved_by = $user_information
+                            ->where("user_id", $order->updated_by)
+                            ->first();
+                    } else {
+                        $order->checked_by = $user_information
+                            ->where("user_id", $order->created_by)
+                            ->first();
+                        $order->approved_by = $user_information
+                            ->where("user_id", $order->created_by)
+                            ->first();
+                    }
+                } else {
+                    $order->checked_by = $user_information
+                        ->where(
+                            "user_id",
+                            $approval_history->first()->causer_id
+                        )
+                        ->first();
+                    $order->approved_by = $user_information
+                        ->where("user_id", $approval_history->last()->causer_id)
+                        ->first();
+                }
+            }
+
+            $pagesize = "";
+
+            // bom and costing information;
+            $poBomNCosting = DB::table("mr_order_bom_costing_booking")
+                ->where("order_id", $id)
+                ->get();
+            $materialCategory = collect(item_category_by_id());
+            $catItem = collect(item_by_id());
+            $supplier = collect(supplier_by_id());
+            $article = collect(article_by_id());
+            $materialColor = collect(material_color_by_id());
+
+            if ($poBomNCosting != null) {
+                $poBomNCosting = $poBomNCosting->map(function ($item) use (
+                    $materialCategory,
+                    $catItem,
+                    $supplier,
+                    $article,
+                    $materialColor
+                ) {
+                    $q = collect($item)->toArray();
+                    $q["mcat_id"] =
+                        $materialCategory[$q["mr_material_category_mcat_id"]]
+                        ->mcat_id ?? "0";
+                    $q["mcat_name"] =
+                        $materialCategory[$q["mr_material_category_mcat_id"]]
+                        ->mcat_name ?? "";
+
+                    $q["item_name"] =
+                        $catItem[$q["mr_cat_item_id"]]->item_name ?? "";
+                    $q["item_code"] =
+                        $catItem[$q["mr_cat_item_id"]]->item_code ?? "";
+                    $q["dependent_on"] =
+                        $catItem[$q["mr_cat_item_id"]]->dependent_on ?? "";
+                    $q["mr_material_sub_cat_id"] =
+                        $catItem[$q["mr_cat_item_id"]]
+                        ->mr_material_sub_cat_id ?? "";
+                    $q["description"] =
+                        $catItem[$q["mr_cat_item_id"]]->description ?? "";
+                    $q["tab_index"] =
+                        $catItem[$q["mr_cat_item_id"]]->tab_index ?? "";
+
+                    $q["sup_id"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->sup_id ?? "";
+                    $q["cnt_id"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->cnt_id ?? "";
+                    $q["sup_name"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->sup_name ?? "";
+                    $q["sup_address"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->sup_address ?? "";
+                    $q["sup_type"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->sup_type ?? "";
+                    $q["status"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->status ?? "";
+                    $q["unit_id"] =
+                        $supplier[$q["mr_supplier_sup_id"]]->unit_id ?? "";
+
+                    $q["art_name"] =
+                        $article[$q["mr_article_id"]]->art_name ?? "";
+                    $q["composition"] =
+                        $article[$q["mr_article_id"]]->composition ?? "";
+                    $q["construction"] =
+                        $article[$q["mr_article_id"]]->construction ?? "";
+
+                    $q["clr_name"] =
+                        $materialColor[$q["clr_id"]]->clr_name ?? "";
+                    $q["clr_code"] =
+                        $materialColor[$q["clr_id"]]->clr_code ?? "";
+                    $q["clr_description"] =
+                        $materialColor[$q["clr_id"]]->clr_description ?? "";
+
+                    return $q;
+                });
+            }
+            $orderBomCost = collect($poBomNCosting)->groupBy("mcat_name", true);
+
+            $poCatMcatFabs = $poBomNCosting->where(
+                "mr_material_category_mcat_id",
+                1
+            );
+            $poCatMcatSwings = $poBomNCosting->where(
+                "mr_material_category_mcat_id",
+                2
+            );
+            $poCatMcatFinishing = $poBomNCosting->where(
+                "mr_material_category_mcat_id",
+                3
+            );
+
+            $special_operations = DB::table("mr_order_operation_n_cost AS oc")
+                ->leftJoin(
+                    "mr_operation AS o",
+                    "oc.mr_operation_opr_id",
+                    "=",
+                    "o.opr_id"
+                )
+                ->where("oc.mr_order_entry_order_id", $id)
+                ->where("oc.opr_type", 2)
+                ->get();
+
+            $other_cost = DB::table("mr_order_bom_other_costing")
+                ->where("mr_order_entry_order_id", $id)
+                ->first();
+            $styleImages = DB::table("mr_style_image")
+                ->where("mr_stl_id", $order->mr_style_stl_id)
+                ->get();
+
+            if ($view_type == "search" || $view_type == "view") {
+                return view(
+                    "merch.order.costing_view",
+                    compact(
+                        "order",
+                        "pagesize",
+                        "poCatMcatFabs",
+                        "poCatMcatSwings",
+                        "poCatMcatFinishing",
+                        "special_operations",
+                        "other_cost",
+                        "styleImages",
+                        "orderBomCost"
+                    )
+                );
+            } elseif ($view_type == "pdf") {
+                $data["order"] = $order;
+                $data["pagesize"] = $pagesize;
+                $data["poCatMcatFabs"] = $poCatMcatFabs;
+                $data["poCatMcatSwings"] = $poCatMcatSwings;
+                $data["poCatMcatFinishing"] = $poCatMcatFinishing;
+                $data["special_operations"] = $special_operations;
+                $data["other_cost"] = $other_cost;
+                $data["styleImages"] = $styleImages;
+                $data["orderBomCost"] = $orderBomCost;
+                $pdf = PDF::loadView("merch.order.order_costing_pdf", $data);
+                return $pdf->download("order_costing.pdf");
+            } else {
+                return view(
+                    "merch.order.show",
+                    compact(
+                        "order",
+                        "pagesize",
+
+                        "poCatMcatFabs",
+                        "poCatMcatSwings",
+                        "poCatMcatFinishing",
+                        "special_operations",
+                        "other_cost"
+                    )
+                );
+            }
+        } catch (\Exception $e) {
+            $data["type"] = "error";
+            $data["message"] = $e->getMessage();
+            return "error";
+        }
+    }
+
+    public function unlockOrder(int $order_id)
+    {
+        $order = OrderEntry::findOrFail($order_id)->update([
+            "costing_status" => "0",
+            "updated_by" => auth()->user()->id,
+            "updated_at" => date("Y-m-d H:i:s"),
+        ]);
+
+        if ($order) {
+            $this->logFileWrite("Order Unlocked", $order_id);
+            $data["status"] = "success";
+            $data["message"] = "Order Unlocked Successfully";
+        } else {
+            $data["status"] = "error";
+            $data["message"] = "Failed To Unlock Order!";
+        }
+        return response()->json($data);
+    }
+
+    public function activityIndex()
+    {
+        $unitList = unit_by_id();
+        $unitList = collect($unitList)->pluck(
+            "hr_unit_short_name",
+            "hr_unit_id"
+        );
+        return view("merch.order.activity-list", compact("unitList"));
+    }
+
+    function activityList()
+    {
+        $getBuyer = buyer_by_id();
+
+        $data = DB::table('activity_log as a')
+            ->select('a.log_name', 'a.description as status', 'a.subject_id as order_id', 'a.causer_id', 'a.properties', 'a.created_at', 'o.order_code', 'o.mr_buyer_b_id', 'o.mr_style_stl_id')
+            ->where('a.log_name', 'order')
+            ->where('a.description', '!=', 'created')
+            ->where('a.properties', '!=', '{"attributes":[],"old":[]}')
+            ->join('mr_order_entry as o', 'o.order_id', 'a.subject_id')
+            ->orderBy('a.id', 'desc')
+            ->get();
+        $user = DB::table("users")
+            ->select("id", "name")
+            ->get()
+            ->keyBy("id");
+        // $getOrder = DB::table('mr_order_entry')
+        //         ->select('order_id', 'order_code', 'mr_buyer_b_id', 'mr_style_stl_id')
+        //         ->get()
+        //         ->keyBy('order_id');
+        return DataTables::of($data)
+            ->addIndexColumn()
+            ->addColumn("order_code", function ($data) {
+                return '<a class="add-new" id="order-view-' .
+                    $data->order_id .
+                    '" data-orderid="' .
+                    $data->order_id .
+                    '" data-type="Order View" data-toggle="tooltip" data-placement="top" title="" data-original-title="Order View">' .
+                    $data->order_code .
+                    "</a>";
+            })
+            ->addColumn("b_name", function ($data) use ($getBuyer) {
+                return $getBuyer[$data->mr_buyer_b_id]->b_shortname ?? "";
+            })
+            ->addColumn("attr", function ($data) {
+                $attr = json_decode($data->properties);
+                $a = "";
+                if (isset($attr->old)) {
+                    $a = '<table class="table"><tr><th></th>';
+                    foreach ($attr->old as $key => $value) {
+                        $a .= "<th>" . $key . "</th>";
+                    }
+
+                    $a .= "</tr><tr><td>Before</td>";
+                    foreach ($attr->old as $key => $value) {
+                        $a .= "<td>" . $value . "</td>";
+                    }
+
+                    $a .= "</tr><tr><td>After</td>";
+                    foreach ($attr->attributes as $key => $value) {
+                        $a .= "<td>" . $value . "</td>";
+                    }
+                    $a .= "</tr></table>";
+                }
+
+                return $a;
+            })
+            ->addColumn("user", function ($data) use ($user) {
+                return $user[$data->causer_id]->name ?? "";
+            })
+            ->addColumn("action_date", function ($data) {
+                return date("Y-m-d", strtotime($data->created_at));
+            })
+            ->rawColumns([
+                "order_code",
+                "b_name",
+                "attr",
+                "user",
+                "action_date",
+            ])
+            ->make(true);
+    }
+
+    public function ordPoList($ordId)
+    {
+        $data["buyer"] = buyer_by_id();
+        $data["unit"] = unit_by_id();
+        $data["season"] = season_by_id();
+        $data["country"] = country_by_id();
+        $data["color"] = material_color_by_id();
+
+        $getStyle = DB::table("mr_style")->pluck("stl_no", "stl_id");
+
+        $queryOrder = DB::table("mr_order_entry")->select(
+            "order_id",
+            "mr_style_stl_id",
+            "order_code",
+            "mr_buyer_b_id",
+            "unit_id",
+            "created_by",
+            "order_qty"
+        );
+        if (
+            !auth()
+                ->user()
+                ->hasRole("Super Admin")
+        ) {
+            $queryOrder->whereIn(
+                "mr_buyer_b_id",
+                auth()
+                    ->user()
+                    ->buyer_permissions()
+            );
+        }
+        $getOrder = $queryOrder->get()->keyBy("order_id");
+        $getPoOtherCosting = DB::table("mr_po_bom_other_costing")->pluck(
+            "agent_fob",
+            "po_id"
+        );
+
+        $purchaseOrder = DB::table("mr_purchase_order")
+            ->select(
+                "mr_order_entry_order_id",
+                "po_no",
+                "po_qty",
+                "remarks",
+                "po_ex_fty",
+                "po_delivery_country",
+                "country_fob",
+                "clr_id",
+                "po_id",
+                "sent_commercial"
+            )
+            ->where("mr_order_entry_order_id", $ordId)
+            ->get();
+        $getPurchase = collect($purchaseOrder)
+            ->map(function ($q) use ($getOrder, $getStyle, $getPoOtherCosting) {
+                $order = $getOrder[$q->mr_order_entry_order_id] ?? "";
+                if ($order != "") {
+                    $styleNo = $getStyle[$order->mr_style_stl_id] ?? "";
+                    if ($styleNo != "") {
+                        $p = (object) [];
+                        $p = (object) array_merge((array) $q, (array) $order);
+                        $p->stl_no = $styleNo;
+                        $p->agent_fob = $getPoOtherCosting[$q->po_id] ?? 0;
+                        $p->order_sl = $p->order_id . $p->po_id;
+                        return $p;
+                    }
+                }
+            })
+            ->sortByDesc("order_sl");
+        $data["getPo"] = array_filter($getPurchase->toArray());
+
+        return view("merch.po.po_list", $data);
+    }
+
+    public function ordBookList($id)
+    {
+        $getSupplier = supplier_by_id();
+        $getArticle = article_by_id();
+        $getUom = uom_by_id();
+        $getColor = material_color_by_id();
+        $items = item_by_id();
+        $getOrderCosting = OrderBomCostingBooking::getOrderIdWiseOrderBOM($id);
+        $getOrderCosting = collect($getOrderCosting)->map(function ($q) use (
+            $items,
+            $getSupplier,
+            $getUom,
+            $getArticle,
+            $getColor
+        ) {
+            $supplier = [];
+            if ($q->mr_supplier_sup_id != null) {
+                $supplier = (object) [];
+                $supplier->id = $q->mr_supplier_sup_id;
+                $supplier->text =
+                    $getSupplier[$q->mr_supplier_sup_id]->sup_name ?? "";
+            }
+            $article = [];
+            if ($q->mr_article_id != null) {
+                $article = (object) [];
+                $article->id = $q->mr_article_id;
+                $article->text = $getArticle[$q->mr_article_id]->art_name ?? "";
+            }
+            $unitOfMeasuremant = [];
+            if ($q->uom != null) {
+                $unitOfMeasuremant = (object) [];
+                $unitOfMeasuremant->id = collect($getUom)
+                    ->where("measurement_name", $q->uom)
+                    ->pluck("id")
+                    ->first();
+                $unitOfMeasuremant->measurement_name = $q->uom;
+            }
+            $color = [];
+            if ($q->clr_id != null) {
+                $color = (object) [];
+                $color->id = $q->clr_id;
+                $color->text = $getColor[$q->clr_id]->clr_name ?? "";
+            }
+            $q->item_name = $items[$q->mr_cat_item_id]->item_name ?? "";
+            $q->supplier = $supplier;
+            $q->article = $article;
+            $q->color = $color;
+            $q->unit_of_measurement = $unitOfMeasuremant;
+            $extraQty = ($q->consumption * $q->extra_percent) / 100;
+            $q->extra_qty = number_format((float)$extraQty, 4, '.', '');
+            $q->unit_consumption = number_format((float)$q->extra_qty + $q->consumption, 4, '.', '');
+            $q->required_qty = number_format((float)$q->unit_consumption * ($q->garments_qty ? $q->garments_qty : 0), 4, '.', '');
+            $q->total = number_format((float)($q->unit_consumption * $q->precost_unit_price), 4, '.', '');
+            $q->total_value = number_format((float)$q->precost_unit_price * $q->required_qty, 4, '.', '');
+
+            return $q;
+        });
+
+        $data["fabrics"] = collect($getOrderCosting)
+            ->where("mcat_id", 1)
+            ->values();
+        $data["trims"] = collect($getOrderCosting)
+            ->whereNotIn("mcat_id", [1])
+            ->values();
+
+        $data["getBooking"] = DB::table("mr_booking as b")
+            ->select(
+                "b.mr_booking_id",
+                "b.mr_cat_item_id",
+                "b.order_id",
+                "b.mr_cat_item_id",
+                "b.created_at",
+                "b.qty",
+                "b.booking_qty",
+                "b.req_qty"
+            )
+            ->where("b.order_id", $id)
+            ->orderBy("b.id", "desc")
+            ->get()
+            ->keyBy("mr_cat_item_id");
+        return view("merch.order_booking.list", $data);
+    }
+
+    public function orderOrcStore($stlId, $orderId)
+    {
+        try {
+            $unit = unit_by_id();
+            $getOrcSty = DB::connection("oracle")
+                ->table("style_information")
+                ->where("ERP_ID", $stlId)
+                ->first();
+            if ($getOrcSty != null) {
+
+                $order = DB::table('mr_order_entry')
+                    ->select('order_id as ERP_ID', 'order_delivery_date as GDD', 'order_qty as QTY', 'order_code as MBM_ORDER', 'order_month as MON', 'order_year as YR', 'unit_id as COMPANY', 'pcd as PCD', 'res_id as RES_ID')
+                    ->where('order_id', $orderId)
+                    ->first();
+                if ($order != null) {
+                    $order->MON = date(
+                        "M",
+                        strtotime("2022-" . $order->MON . "-01")
+                    );
+                    $order->YR = date("y", strtotime($order->YR . "-01-01"));
+                    $order->COMPANY =
+                        $unit[$order->COMPANY]["hr_unit_short_name"];
+                    $order->BYR = $getOrcSty->byr;
+                    $order->BR1 = $getOrcSty->byr_style;
+                    $order->GDES = $getOrcSty->stl_dsc;
+                    $order->INPUTDT = date("Y-m-d");
+                    $order->AUTO_CODE = $getOrcSty->auto_code;
+                    $order = (array)$order;
+
+                    if (DB::connection('oracle')
+                        ->table('mbm_order')
+                        ->where('ERP_ID', $order['ERP_ID'])->exists()
+                    ) {
+                        $erp_data = DB::connection('oracle')
+                            ->table('mbm_order')
+                            ->where('ERP_ID', $order['ERP_ID'])->update($order);
+                        // dd('ok',DB::connection('oracle')
+                        // ->table('mbm_order')
+                        // ->where('ERP_ID',$order['ERP_ID'])->first());
+                    } else {
+                        $erp_data = DB::connection('oracle')
+                            ->table('mbm_order')->insert($order);
+                    }
+                } else {
+                    DB::table('error_ora_syn')->insert(['msg' => 'Oracle order Create/Update issue ' . $orderId . ' ' . $e->getMessage()]);
+                }
+            } else {
+            }
+
+            return "success";
+        } catch (\Exception $e) {
+            DB::table("error")->insert([
+                "msg" =>
+                "Oracle order Create/Update issue " .
+                    $orderId .
+                    " " .
+                    $e->getMessage(),
+            ]);
+            return "error";
+        }
+    }
+
+    public function orderOrcMultiStore()
+    {
+        $unit = unit_by_id();
+        try {
+
+            $getOrder = DB::table('mr_order_entry')
+                ->select('order_id as ERP_ID', 'mr_style_stl_id as stl_id', 'order_delivery_date as GDD', 'order_qty as QTY', 'order_code as MBM_ORDER', 'order_month as MON', 'order_year as YR', 'unit_id as COMPANY', 'pcd as PCD', 'res_id as RES_ID')
+                // ->where('order_qty', '>', 0)
+                //->whereBetween('order_id',[1,500])
+                ->get();
+
+            // dd($getOrder);
+
+            $getOrcOrder = DB::connection('oracle')
+                    ->table('mbm_order')
+                    ->whereNotNull('erp_id')
+                    ->whereNull('fno')
+                    ->get()
+                    ->keyBy('erp_id');
+            // dd($getOrcOrder);
+            // dd(collect($getOrcOrder)->pluck('erp_id')->all());
+            $d = [];
+
+            $sales_contact_amend = DB::table('cm_sales_contract_amend as a')
+                ->select('a.amend_no', 'a.cm_sales_contract_id', 'a.id')
+                ->orderBy('a.amend_no', 'desc')
+                ->get();
+            $sales_contact_amend = collect($sales_contact_amend)
+                ->groupBy('cm_sales_contract_id', true)
+                ->map(function($q){
+                    return $q->pluck('id')->first();
+                });
+
+            $file_info = DB::table('cm_file')->get()->pluck('file_no','id');
+
+            $sales_contact_info = DB::table('cm_sales_contract_order as a')
+                ->leftJoin('cm_sales_contract as c','a.cm_sales_contract_id','c.id')
+                ->select('a.mr_order_entry_order_id', 'c.lc_contract_no', 'c.file_no_id')
+                ->whereIn('a.cm_sales_contract_amend_id', $sales_contact_amend)
+                ->get();
+            $sales_contact_info = collect($sales_contact_info)
+                ->groupBy('mr_order_entry_order_id', true)
+                ->map(function($q) use($file_info){
+                    $p = $q->first();
+                    $p->file_no =isset($file_info[$p->file_no_id])? $file_info[$p->file_no_id] : '';
+                    return $p;
+                });
+
+            // dd($getOrder[0], $sales_contact_info);
+            $ins = 0;
+            $up = 0;
+            foreach ($getOrder as $key => $order) {
+                if (!isset($getOrcOrder[$order->ERP_ID])) {
+                    /*$stlId = $order->stl_id;
+                    // $d[] = $order->ERP_ID;
+                    $getOrcSty = DB::connection('oracle')
+                        ->table('style_information')
+                        ->where('ERP_ID', $stlId)
+                        ->first();
+
+                    if ($getOrcSty != null) {
+                        // $d[] = $order->ERP_ID;
+                        // $d[] = $order;
+                        $order->MON = date('M', strtotime('2022-' . $order->MON . '-01'));
+                        $order->YR = date('y', strtotime($order->YR . '-01-01'));
+                        $order->COMPANY = $unit[$order->COMPANY]['hr_unit_short_name'];
+                        $order->BYR = $getOrcSty->byr;
+                        $order->BR1 = $getOrcSty->byr_style;
+                        $order->GDES = $getOrcSty->stl_dsc;
+                        $order->INPUTDT = date("Y-m-d");
+                        $order->AUTO_CODE = $getOrcSty->auto_code;
+                        unset($order->stl_id);
+                        $order = (array)$order;
+                        if (DB::connection('oracle')
+                            ->table('mbm_order')
+                            ->where('ERP_ID', $order['ERP_ID'])->exists()
+                        ) {
+                            $up++;
+                            $erp_data = DB::connection('oracle')
+                                ->table('mbm_order')
+                                ->where('ERP_ID', $order['ERP_ID'])->update($order);
+                        } else {
+                            $ins++;
+                            $erp_data = DB::connection('oracle')
+                                ->table('mbm_order')->insert($order);
+                        }
+                    } else {
+                        // $d[] = $order->ERP_ID;
+                    }*/
+                }elseif(isset($getOrcOrder[$order->ERP_ID])){
+                    $orderId = $order->ERP_ID;
+                    if(isset($sales_contact_info[$orderId]) && $sales_contact_info[$orderId]->file_no != ''){
+                        // $d[] = $order->ERP_ID.'-'.$sales_contact_info[$orderId]->file_no;
+                        if($sales_contact_info[$orderId]->file_no != 'DEMOFOC'){
+                            $d[] = DB::connection('oracle')
+                            ->table('mbm_order')
+                            ->where('ERP_ID',$order->ERP_ID)->update(['fno'=>$sales_contact_info[$orderId]->file_no]);
+                        }
+                        // $d[] = DB::connection('oracle')
+                        //     ->table('mbm_order')
+                        //     ->where('ERP_ID',$order->ERP_ID)->update(['fno'=>$sales_contact_info[$orderId]->file_no]);
+                    }
+
+                }
+            }
+            dd($d);
+            return "success";
+        } catch (\Exception $e) {
+            dd($e->getMessage());
+            DB::table('error_ora_syn')->insert(['msg'=> 'Oracle order Create/Update issue '.$orderId.' '.$e->getMessage()]);
+            return 'error';
+        }
+    }
+
+    public function bomView($id, $view_type)
+    {
+        try {
+            $data = $this->orderService->bomGenerate($id);
+            // dd($data);
+            return view("merch.order.bom_view", $data);
+        } catch (\Exception $e) {
+            return $e->getMessage();
+            $data["type"] = "error";
+            $data["message"] = $e->getMessage();
+            return "error";
+        }
+    }
+}

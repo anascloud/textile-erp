@@ -1,0 +1,61 @@
+window.Vue = require('vue');
+
+Vue.component('merch-report', require('./../components/Merch/reports/Index.vue').default);
+Vue.component('quick-costing', require('./../components/Merch/quick_costing/Index.vue').default);
+Vue.component('style-costing', require('./../components/Merch/style_costing/Index.vue').default);
+Vue.component('order-costing', require('./../components/Merch/order_costing/Report.vue').default);
+Vue.component('po-costing', require('./../components/Merch/po_costing/Report.vue').default);
+Vue.component('merch-team', require('./../components/Merch/setup/Team.vue').default);
+Vue.component('merch-factory-capacity', require('./../components/Merch/setup/FactoryCapacity.vue').default);
+
+Vue.component('proforma-invoice', require('./../components/Merch/proforma_invoice/Index.vue').default);
+Vue.component('merch-buyer', require('./../components/Merch/setup/Buyer/Index.vue').default);
+Vue.component('merch-supplier', require('./../components/Merch/setup/supplier/Index.vue').default);
+
+Vue.component('pi-create', require('./../components/Merch/pi/Create.vue').default);
+Vue.component('pi-edit', require('./../components/Merch/pi/Edit.vue').default);
+
+Vue.component('manual-pi-create', require('./../components/Merch/pi/ManualCreate.vue').default);
+
+Vue.component('pi-copy', require('./../components/Merch/pi/Copy.vue').default);
+
+Vue.component('pi-partial-booking', require('./../components/Merch/pi/partial/PartialPIBooking.vue').default);
+
+Vue.component('transfer-shipment-schedule', require('./../components/Merch/transfer-shipment-schedule/Index.vue').default);
+
+// booking
+Vue.component('ord-booking-create', require('./../components/Merch/booking/Create.vue').default);
+Vue.component('ord-assort-booking', require('./../components/Merch/booking/AssortCreate.vue').default);
+Vue.component('ord-booking-edit', require('./../components/Merch/booking/Edit.vue').default);
+Vue.component('partial-booking', require('./../components/Merch/booking/PartialBooking.vue').default);
+
+//setup
+Vue.component('tex-count', require('./../components/Merch/setup/TexCount.vue').default);
+Vue.component('supplier-shade', require('./../components/Merch/setup/SupplierShade.vue').default);
+Vue.component('size-measurement', require('./../components/Merch/setup/SizeMeasurement.vue').default);
+Vue.component('tape-color', require('./../components/Merch/setup/TapeColor.vue').default);
+Vue.component('thread-brand', require('./../components/Merch/setup/ThreadBrand.vue').default);
+Vue.component('buyer_wise_item', require('./../components/Merch/setup/BuyerWiseItem.vue').default);
+Vue.component('zipper_standard_size', require('./../components/Merch/setup/ZipperStandardSize.vue').default);
+Vue.component('thread_tex_consumption', require('./../components/Merch/setup/ThreadTexConsumption.vue').default);
+Vue.component('mr-country-setup', require('./../components/Merch/setup/Country.vue').default);
+Vue.component('brand-setup', require('./../components/Merch/setup/Brand.vue').default);
+
+// tracking
+Vue.component('ord-tracking-create', require('./../components/Merch/tracking/Create.vue').default);
+Vue.component('ord-assort-tracking', require('./../components/Merch/tracking/AssortCreate.vue').default);
+Vue.component('ord-tracking-edit', require('./../components/Merch/tracking/Edit.vue').default);
+
+// direct pi
+Vue.component('direct-pi-create', require('./../components/Merch/pi/DirectCreate.vue').default);
+
+//send to commercial
+Vue.component('transfer-shipment-schedule-sent-commercial', require('./../components/Merch/transfer-shipment-schedule/SentCommercial.vue').default);
+Vue.component('contract-pi', require('./../components/Merch/contract_pi/Index.vue').default);
+
+Vue.component('merchandising-foc-tracking', require('./../components/Merch/Foc_Tracking/index.vue').default);
+
+//others order
+Vue.component('merchandising-others-order', require('./../components/Merch/Others_Order/index.vue').default);
+Vue.component('merchandising-block-pi', require('./../components/Merch/pi/BlockPi/index.vue').default);
+Vue.component('merchandising-block-pi-edit', require('./../components/Merch/pi/BlockPi/edit.vue').default);

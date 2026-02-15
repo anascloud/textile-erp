@@ -1,0 +1,125 @@
+<table class="table table-bordered table-responsive" border="1">
+
+    <tr>
+        <th style="font-weight: bold; font-size:13px;border:1px solid black; background:#d9d9d9;text-align:center;" colspan="23"> Order Po Details</th>
+
+    </tr>
+    <tr>
+
+        <th style="font-weight: bold; font-size:11px;border:1px solid black; background:#d9d9d9;text-align:center;" colspan="5">Total Order: {{ $total_order ?? '' }}</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black; background:#d9d9d9;text-align:center;" colspan="5">Total PO:{{ $total_po ?? '' }}</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black; background:#d9d9d9;text-align:center;" colspan="4">Total CM:{{ $total_cm ?? '' }}</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black; background:#d9d9d9;text-align:center;" colspan="4">Total Wash:{{ $total_wash ?? '' }}</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black; background:#d9d9d9;text-align:center;" colspan="4">Total FOB:{{ $total_fob ?? '' }}</th>
+
+    </tr>
+    <tr>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Unit </th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Order No </th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">File No </th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Sales Contract No </th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Month</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Year</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Buyer</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Brand</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Style</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Season</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Order Quantity</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Ex-Factory Date</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Pcd Date</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">CM</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Wash CM</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Total FOB</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Po Number</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Country</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Po Color</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Po Ex-Factory Date</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Po Quantity</th>
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">Total Po</th>
+        @if (count($wash_columns) > 0)
+        @foreach ($wash_columns as $value)
+        <th style="font-weight: bold; font-size:11px;border:1px solid black;">{{ ucwords(str_replace('_',' ',$value)) }}</th>
+        @endforeach
+        @endif
+    </tr>
+
+
+    <tbody>
+
+        @foreach ($data as $item)
+
+        @if (count($item->poList) > 0)
+        @foreach ($item->poList as $po)
+
+        <tr>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->unit ?? ''}}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->order_no ?? ''}}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->file_no ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->sales_contract_no ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->month ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->year ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->buyer ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->brand ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->style ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->season ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->order_qty ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->ex_factory_date ??''}}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->pcd_date??''}}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->cm ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->wash_cm ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->total_fob ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;">{{ $po->po_no ?? '-' }}</td>
+            <td style="font-size:11px;border:1px solid black;">{{ $po->country ?? '-' }}</td>
+            <td style="font-size:11px;border:1px solid black;">{{ $po->clr_name ?? '-' }}</td>
+            <td style="font-size:11px;border:1px solid black;">{{ $po->po_ex_fty ?? '-' }}</td>
+            <td style="font-size:11px;border:1px solid black;">{{ $po->po_qty ?? '-' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->total_po ?? '-' }}</td>
+            @foreach ($wash_columns as $value)
+            <td style="font-size:11px;border:1px solid black;">
+                @if(isset($item->wash_type_data[$value]))
+                {{ $item->wash_type_data[$value] }}
+                @endif
+            </td>
+            @endforeach
+        </tr>
+
+        @endforeach
+        @else
+        <tr>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->unit ?? ''}}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->order_no ?? ''}}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->file_no ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->sales_contract_no ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->month ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->year ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->buyer ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->brand ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->style ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->season ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->order_qty ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->ex_factory_date ?? ''}}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->pcd_date??''}}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->cm ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->wash_cm ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;"> {{ $item->total_fob ?? '' }}</td>
+            <td style="font-size:11px;border:1px solid black;">{{'-'}}</td>
+            <td style="font-size:11px;border:1px solid black;">{{'-'}}</td>
+            <td style="font-size:11px;border:1px solid black;">{{'-'}}</td>
+            <td style="font-size:11px;border:1px solid black;">{{'-'}}</td>
+            <td style="font-size:11px;border:1px solid black;">{{'-'}}</td>
+            <td style="font-size:11px;border:1px solid black;">{{'-'}}</td>
+            @foreach ($wash_columns as $value)
+            <td style="font-size:11px;border:1px solid black;">
+                @if(isset($item->wash_type_data[$value]))
+                {{ $item->wash_type_data[$value] }}
+                @endif
+            </td>
+            @endforeach
+        </tr>
+        @endif
+        @endforeach
+
+
+    </tbody>
+
+</table>

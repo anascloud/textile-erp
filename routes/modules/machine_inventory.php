@@ -1,0 +1,22 @@
+<?php
+Route::resource('industrial_engineering/dashboard', 'MachineInventory\MachineInventoryController');
+Route::resource('machine-library', 'MachineInventory\MachineLibraryController');
+Route::get('machine-library-list', 'MachineInventory\MachineLibraryController@list');
+Route::resource('skill-matrix', 'MachineInventory\SkillMatrixController');
+Route::get('skill-matrix-list-data', 'MachineInventory\SkillMatrixController@list_data');
+Route::post('skill-matrix-employee-list', 'MachineInventory\SkillMatrixController@employee_list');
+Route::get('employee-qrcode-scanner', 'MachineInventory\SkillMatrixController@employee_qrcode_scanner');
+Route::get('employee-qrcode-scan-data/{employee_id}', 'MachineInventory\SkillMatrixController@show_employee_id_wise_data');
+
+// report builder summery
+Route::get('ie/reports/builder', 'Ie\Reports\ReportBuilderController@index');
+Route::get('ie/reports/builder-data', 'Ie\Reports\ReportBuilderController@reports');
+
+Route::resource('operation-library', 'MachineInventory\OperationListController');
+Route::get('operation-library-list', 'MachineInventory\OperationListController@list');
+
+Route::post('skill-matrix/get-point', 'MachineInventory\SkillMatrixController@get_point');
+Route::post('skill-matrix/get-final-result', 'MachineInventory\SkillMatrixController@get_final_result');
+Route::group(['prefix' => 'ind_eng', 'namespace' => 'MachineInventory'], function () {
+    Route::resource('/day_efficiency', 'DayEfficiencyController');
+});

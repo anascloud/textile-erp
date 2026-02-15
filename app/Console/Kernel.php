@@ -1,0 +1,141 @@
+<?php
+
+namespace App\Console;
+
+use App\Console\Commands\AttDeviceToDataSyn;
+use App\Console\Commands\DailyProdTargetCreate;
+use App\Console\Commands\DailyStockReport;
+use App\Console\Commands\OraSynPo;
+use App\Console\Commands\OraSynStlOrd;
+use App\Console\Commands\OrderChangeLog;
+use App\Jobs\ProcessDailyActivity;
+use App\Jobs\ProcessOraSynPo;
+use App\Jobs\ProcessOraSynStlOrd;
+use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Foundation\Console\Kernel as ConsoleKernel;
+
+class Kernel extends ConsoleKernel
+{
+    /**
+     * The Artisan commands provided by your application.
+     *
+     * @var array
+     */
+    protected $commands = [
+        // Commands\DailyAttCheck::class,
+        // Commands\MySqlBackUp::class,
+        // Commands\ImportDataBase::class
+        // Commands\SampleRequestionExport::class,
+        // Commands\Reservation::class,
+        // Commands\pullMarchData::class,
+        // Commands\pullstyle::class,
+        // Commands\pullpo::class,
+        // Commands\pullproduction::class,
+        // Commands\EmailTnaReport::class,
+        Commands\DailyStockReport::class,
+        Commands\OrderChangeLog::class,
+        Commands\AttDeviceToDataSyn::class,
+        Commands\OraSynPo::class,
+        Commands\OraSynStlOrd::class,
+        Commands\SupplierLoan::class,
+        Commands\UpasInterest::class,
+        Commands\DailyProdTargetCreate::class,
+
+        // Commands\InsertProductStatusReportData::class,
+        // Commands\FundPositionReport::class,
+ ];
+
+
+    /**
+     * Define the application's command schedule.
+     *
+     * @param  \Illuminate\Console\Scheduling\Schedule  $schedule
+     * @return void
+     */
+    protected function schedule(Schedule $schedule)
+    {
+        // $schedule->command('inspire')->hourly();
+        // $schedule->command('attendance:check')
+        //          ->everyMinute()->runInBackground();
+
+        // $schedule->command('mysql:backup')->weekly()->runInBackground();
+
+
+        // // dispatch daily activity job
+        $schedule->job((new ProcessDailyActivity())->onQueue('default'))->dailyAt('3:00');
+
+        // // dispatch daily oracle data syn job
+        /*$schedule->job((new ProcessOraSynStlOrd())->onQueue('default'))->twiceDaily(7, 12);
+        $schedule->job((new ProcessOraSynPo())->onQueue('default'))->twiceDaily(6, 14, 35);*/
+        // $schedule->command('ora:syn-stl-ord')
+        //         ->twiceDaily(6, 13);
+        // $schedule->command('ora:syn-po')
+        //         ->twiceDaily(7, 14);
+        $schedule->command('ora:syn-stl-ord')
+            ->dailyAt('7:15');
+        $schedule->command('ora:syn-stl-ord')
+            ->dailyAt('10:15');
+        $schedule->command('ora:syn-stl-ord')
+            ->dailyAt('14:15');
+
+        $schedule->command('ora:syn-po')
+            ->dailyAt('7:20');
+        $schedule->command('ora:syn-po')
+            ->dailyAt('10:20');
+        $schedule->command('ora:syn-po')
+            ->dailyAt('14:20');
+        // device syn
+        $schedule->command('attendance:device_syn')
+                ->everyTwoMinutes();
+
+        $schedule->command('prod:target-create')
+            ->dailyAt('6:00');
+            
+        // $schedule->command('oracle:import-production-infos')
+        // ->everyThreeHours();
+
+        // $schedule->command('samplerequestion:check')
+        //          ->everyMinute();
+
+        // $schedule->command('order:import')
+        //           ->everyMinute();
+        //          // ->hourly();
+
+        // $schedule->command('style:import')
+        //          ->everyMinute();
+
+        // $schedule->command('po:import')
+        //          ->everyMinute();
+
+        // $schedule->command('production:import')
+        //           ->everyMinute();
+
+        // $schedule->command('email:order-tna')
+        // ->dailyAt('8:00');
+        $schedule->command('email:stock-report')
+        ->dailyAt('8:00');
+        $schedule->command('command:order-log')
+        ->dailyAt('7:55');
+        $schedule->command('supplier:loan')
+        ->dailyAt(6, 23);
+        $schedule->command('upas:interest')
+        ->monthlyOn(date('t'), '20:00');
+
+        //  $schedule->command('email:fund-position-report')
+        // ->dailyAt('9:00');
+                 // ->twiceDaily(10, 15);
+        // $schedule->command('queue:work')->everyMinute();
+    }
+
+    /**
+     * Register the commands for the application.
+     *
+     * @return void
+     */
+    protected function commands()
+    {
+        $this->load(__DIR__.'/Commands');
+
+        require base_path('routes/console.php');
+    }
+}
